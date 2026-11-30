@@ -24,6 +24,7 @@ import { Field } from '@astryxdesign/core/Field';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { TabList, Tab } from '@astryxdesign/core/TabList';
 import { MetadataList, MetadataListItem } from '@astryxdesign/core/MetadataList';
+import { Tooltip } from '@astryxdesign/core/Tooltip';
 import { VStack } from '@astryxdesign/core/Stack';
 import {
   ArrowDownToLine,
@@ -878,21 +879,24 @@ function App() {
             }
             endContent={
               <div className="nav-controls">
-                <span
-                  className="network-pill"
-                  title={
+                <Tooltip
+                  placement="below"
+                  delay={150}
+                  content={
                     wsLive
-                      ? 'Сеть Solana Devnet подтверждена по genesis hash; активна подписка onAccountChange'
-                      : 'Подключение проверено по genesis hash Solana Devnet'
+                      ? 'Сеть Solana Devnet подтверждена по genesis hash. Подписка onAccountChange автоматически обновляет балансы при изменении VaultState.'
+                      : 'Сеть Solana Devnet подтверждена по genesis hash. Транзакции в Mainnet заблокированы.'
                   }
                 >
-                  <StatusDot
-                    variant={networkVerified ? 'success' : 'neutral'}
-                    label={networkVerified ? 'Сеть Solana Devnet подтверждена' : 'Проверка сети Devnet'}
-                    isPulsing={networkVerified}
-                  />
-                  <span>{wsLive ? 'Solana Devnet · Live' : 'Solana Devnet'}</span>
-                </span>
+                  <span className="network-pill">
+                    <StatusDot
+                      variant={networkVerified ? 'success' : 'neutral'}
+                      label={networkVerified ? 'Сеть Solana Devnet подтверждена' : 'Проверка сети Devnet'}
+                      isPulsing={networkVerified}
+                    />
+                    <span>{wsLive ? 'Solana Devnet · Live' : 'Solana Devnet'}</span>
+                  </span>
+                </Tooltip>
 
                 <Button
                   id="refresh"
@@ -936,6 +940,11 @@ function App() {
                     snapshot?.user
                       ? shortAddress(snapshot.user, 4, 4)
                       : 'Подключить Phantom / Solflare'
+                  }
+                  tooltip={
+                    snapshot?.user
+                      ? 'Подключённый кошелёк Solana Devnet (ключи остаются внутри расширения)'
+                      : 'Подключить Phantom или Solflare в режиме Solana Devnet'
                   }
                   isDisabled={busy}
                   isLoading={activeAction === 'connect'}
@@ -982,10 +991,16 @@ function App() {
 
             <div className="telemetry-strip">
               <div className="telemetry-cell">
-                <span className="telemetry-label">
-                  <Coins size={14} aria-hidden="true" />
-                  Баланс Vault (Token A)
-                </span>
+                <Tooltip
+                  placement="below"
+                  delay={150}
+                  content="Общее количество базового токена A на PDA-счёте хранилища (vault_token_account). Quote B — временный остаток второго токена пары."
+                >
+                  <span className="telemetry-label">
+                    <Coins size={14} aria-hidden="true" />
+                    Баланс Vault (Token A)
+                  </span>
+                </Tooltip>
                 <div className="telemetry-value">
                   {snapshot ? formatDisplayAmount(snapshot.vaultBalanceA) : '—'}
                   <span className="telemetry-unit">A</span>
@@ -996,10 +1011,16 @@ function App() {
               </div>
 
               <div className="telemetry-cell">
-                <span className="telemetry-label">
-                  <Layers size={14} aria-hidden="true" />
-                  Курс 1 доли
-                </span>
+                <Tooltip
+                  placement="below"
+                  delay={150}
+                  content="Сколько токенов A приходится на 1 share-токен (total_tokens / total_shares). Растёт, когда хранилище зарабатывает торговые комиссии в Raydium."
+                >
+                  <span className="telemetry-label">
+                    <Layers size={14} aria-hidden="true" />
+                    Курс 1 доли
+                  </span>
+                </Tooltip>
                 <div className="telemetry-value">
                   {sharePriceRaw != null ? formatDisplayAmount(sharePriceRaw) : '—'}
                   <span className="telemetry-unit">A</span>
@@ -1010,10 +1031,16 @@ function App() {
               </div>
 
               <div className="telemetry-cell">
-                <span className="telemetry-label">
-                  <ArrowLeftRight size={14} aria-hidden="true" />
-                  Пул Raydium CLMM
-                </span>
+                <Tooltip
+                  placement="below"
+                  delay={150}
+                  content="Живая цена и текущий тик в пуле концентрированной ликвидности Raydium CLMM (1.0001^тик). Комиссия пула 0,25% идёт провайдерам в активном диапазоне."
+                >
+                  <span className="telemetry-label">
+                    <ArrowLeftRight size={14} aria-hidden="true" />
+                    Пул Raydium CLMM
+                  </span>
+                </Tooltip>
                 <div className="telemetry-value">
                   {snapshot?.poolInfo ? snapshot.poolInfo.price : '—'}
                   <span className="telemetry-unit">B/A</span>
@@ -1026,10 +1053,16 @@ function App() {
               </div>
 
               <div className="telemetry-cell">
-                <span className="telemetry-label">
-                  <ShieldCheck size={14} aria-hidden="true" />
-                  Режим стратегии
-                </span>
+                <Tooltip
+                  placement="below"
+                  delay={150}
+                  content="Пока позиция в Raydium открыта или на счёте есть токен B, контракт блокирует ввод и вывод для честного учёта долей."
+                >
+                  <span className="telemetry-label">
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    Режим стратегии
+                  </span>
+                </Tooltip>
                 <div>
                   <Badge
                     variant={strategyStatusMeta.badge}
@@ -1121,6 +1154,7 @@ function App() {
                     <TextInput
                       id="amount"
                       label="Количество (токен A для вклада / доли для вывода)"
+                      labelTooltip="Для кнопки «Внести» введите сумму базового токена A. Для кнопки «Вывести доли» введите количество share-токенов, которые хотите сжечь."
                       description="Положительное число, до 6 знаков после точки"
                       value={amountInput}
                       onChange={(val) => setAmountInput(val)}
@@ -1196,6 +1230,7 @@ function App() {
                       size="md"
                       width="100%"
                       label="Внести"
+                      tooltip="Переводит токен A с вашего кошелька в PDA хранилища и выпускает вам share-токены (доли) по текущему курсу."
                       isDisabled={busy}
                       isLoading={activeAction === 'deposit'}
                       icon={<ArrowDownToLine size={16} />}
@@ -1207,6 +1242,7 @@ function App() {
                       size="md"
                       width="100%"
                       label="Вывести доли"
+                      tooltip="Сжигает ваши share-токены (подписываете вы) и возвращает пропорциональную сумму токена A из PDA хранилища через CPI."
                       isDisabled={busy}
                       isLoading={activeAction === 'withdraw'}
                       icon={<ArrowUpFromLine size={16} />}
@@ -1280,7 +1316,12 @@ function App() {
                       <Heading level={3}>Обмен в пуле (Swap CPI)</Heading>
 
                       <div className="swap-grid">
-                        <Field label="Направление" inputID="direction" width="100%">
+                        <Field
+                          label="Направление"
+                          labelTooltip="A → B переводит часть токена A в токен B перед открытием позиции. B → A возвращает весь остаток B обратно в A после закрытия позиции."
+                          inputID="direction"
+                          width="100%"
+                        >
                           <div className="select-control-wrap">
                             <select
                               id="direction"
@@ -1297,6 +1338,7 @@ function App() {
                               size="sm"
                               isIconOnly
                               label="Поменять направление обмена"
+                              tooltip="Переключить A → B / B → A"
                               isDisabled={busy}
                               icon={<ArrowLeftRight size={15} />}
                               onClick={() => setDirection((d) => (d === 'ab' ? 'ba' : 'ab'))}
@@ -1307,6 +1349,7 @@ function App() {
                         <TextInput
                           id="swapAmount"
                           label={`Количество (${direction === 'ab' ? 'Token A' : 'Token B'})`}
+                          labelTooltip="Сколько токенов из счёта хранилища отправить на обмен в пул Raydium CLMM. Контракт автоматически ставит защиту от проскальзывания 1%."
                           value={swapAmount}
                           onChange={(val) => setSwapAmount(val)}
                           inputMode="decimal"
@@ -1333,6 +1376,7 @@ function App() {
                               type="button"
                               className="preset-chip preset-chip--accent"
                               disabled={busy}
+                              title="Подставить весь остаток B и выбрать направление B → A"
                               onClick={() => {
                                 setDirection('ba');
                                 setSwapAmount(formatAmount(snapshot.vaultBalanceB));
@@ -1348,6 +1392,7 @@ function App() {
                           variant="primary"
                           size="md"
                           label="Обменять"
+                          tooltip="Выполняет обмен токенов хранилища в пуле Raydium через CPI от имени VaultState PDA с допуском проскальзывания 1%."
                           isDisabled={busy}
                           isLoading={activeAction === 'swap'}
                           icon={<ArrowLeftRight size={15} />}
@@ -1403,6 +1448,7 @@ function App() {
                         <TextInput
                           id="width"
                           label="Полуширина (тиков)"
+                          labelTooltip="Сколько тиков отступить влево и вправо от текущей цены пула. Должно быть кратно шагу пула (60). ±600 — диапазон примерно ±6%."
                           description={`Шаг пула: ${TICK_SPACING}`}
                           value={widthInput}
                           onChange={(val) => setWidthInput(val)}
@@ -1414,6 +1460,7 @@ function App() {
                         <TextInput
                           id="liquidity"
                           label="Ликвидность (raw)"
+                          labelTooltip="Внутренний размер позиции (целое u128) в формуле Raydium CLMM. Чем выше значение, тем больше токенов A и B уйдёт в позицию (для демо удобно 50000000)."
                           description="Положительное целое u128"
                           value={liquidityInput}
                           onChange={(val) => setLiquidityInput(val)}
@@ -1424,6 +1471,7 @@ function App() {
                         <TextInput
                           id="cap"
                           label="Макс. на токен"
+                          labelTooltip="Предохранитель: максимальный расход каждого токена (A и B), который контракт разрешит при открытии позиции."
                           description="Лимит A и B при открытии"
                           value={capInput}
                           onChange={(val) => setCapInput(val)}
@@ -1440,6 +1488,7 @@ function App() {
                           size="md"
                           width="100%"
                           label="Открыть позицию"
+                          tooltip="Создаёт позицию Raydium CLMM в выбранном диапазоне тиков и переводит туда A и B. NFT позиции (Token-2022) принадлежит VaultState PDA."
                           isDisabled={busy}
                           isLoading={activeAction === 'open'}
                           icon={<Layers size={15} />}
@@ -1451,6 +1500,7 @@ function App() {
                           size="md"
                           width="100%"
                           label="Собрать комиссии"
+                          tooltip="Забирает накопленные торговые комиссии (0,25%) из открытой позиции на счета Vault без её закрытия (liquidity = 0)."
                           isDisabled={busy}
                           isLoading={activeAction === 'fees'}
                           icon={<Coins size={15} />}
@@ -1462,6 +1512,7 @@ function App() {
                           size="md"
                           width="100%"
                           label="Закрыть позицию"
+                          tooltip="Одной транзакцией выводит всю ликвидность (допуск 1%) и закрывает NFT-позицию. После этого обменяйте остаток B обратно в A."
                           isDisabled={busy}
                           isLoading={activeAction === 'close'}
                           icon={<XCircle size={15} />}
