@@ -1,0 +1,1554 @@
+import './polyfill.mjs';
+import '@astryxdesign/theme-neutral/fonts.css';
+import '@astryxdesign/core/reset.css';
+import '@astryxdesign/core/astryx.css';
+import '@astryxdesign/theme-neutral/theme.css';
+import './styles.css';
+
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Theme } from '@astryxdesign/core/theme';
+import { neutralTheme } from '@astryxdesign/theme-neutral/built';
+import { AppShell } from '@astryxdesign/core/AppShell';
+import { TopNav } from '@astryxdesign/core/TopNav';
+import { Card } from '@astryxdesign/core/Card';
+import { Heading } from '@astryxdesign/core/Heading';
+import { Text } from '@astryxdesign/core/Text';
+import { Code } from '@astryxdesign/core/Code';
+import { Badge } from '@astryxdesign/core/Badge';
+import { StatusDot } from '@astryxdesign/core/StatusDot';
+import { Banner } from '@astryxdesign/core/Banner';
+import { Divider } from '@astryxdesign/core/Divider';
+import { Button } from '@astryxdesign/core/Button';
+import { Field } from '@astryxdesign/core/Field';
+import { TextInput } from '@astryxdesign/core/TextInput';
+import { TabList, Tab } from '@astryxdesign/core/TabList';
+import { MetadataList, MetadataListItem } from '@astryxdesign/core/MetadataList';
+import { VStack } from '@astryxdesign/core/Stack';
+import {
+  ArrowDownToLine,
+  ArrowLeftRight,
+  ArrowUpFromLine,
+  Check,
+  Coins,
+  Copy,
+  ExternalLink,
+  Layers,
+  Moon,
+  RefreshCw,
+  ShieldCheck,
+  Sun,
+  Wallet,
+  XCircle,
+} from 'lucide-react';
+import {
+  ADDRESSES,
+  EVIDENCE_TXS,
+  TICK_SPACING,
+  TRADE_FEE_RATE,
+  assertDevnetNetwork,
+  computeSharePriceRaw,
+  detectWalletProvider,
+  estimateDepositShares,
+  estimateWithdrawTokens,
+  executeAdminAction,
+  executeUserAction,
+  explorerAddressUrl,
+  explorerTxUrl,
+  fetchDashboardSnapshot,
+  fetchUserCardHistory,
+  fetchVaultState,
+  formatAmount,
+  getWalletAddress,
+  isPositionActive,
+  parseTokenAmount,
+  shortAddress,
+  subscribeVaultChanges,
+  tickToPrice,
+} from './vault-client.mjs';
+
+const ACTION_LABELS = {
+  deposit: 'Депозит A',
+  withdraw: 'Вывод долей',
+  swap: 'Обмен Raydium CPI',
+  open: 'Открытие позиции',
+  fees: 'Сбор комиссий',
+  close: 'Закрытие позиции',
+};
+
+// Shared accessible Copy Invoker Command handler (follows modern-web-guidance copy-button guide)
+const copyTimers = new WeakMap();
+let lastCopyAnnouncement = '';
+
+function reportCopyState(button, ok) {
+  const tip = button.nextElementSibling;
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let message = ok ? 'Скопировано' : 'Ошибка копирования';
+  if (message === lastCopyAnnouncement) {
+    message += '\u00A0';
+  }
+  lastCopyAnnouncement = message;
+  if (tip) tip.textContent = '';
+  void button.offsetWidth;
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  requestAnimationFrame(() => {
+    if (tip) tip.textContent = message;
+  });
+  copyTimers.set(
+    button,
+    setTimeout(() => {
+      button.removeAttribute('data-copied');
+      button.removeAttribute('data-failed');
+      if (tip) tip.textContent = '';
+    }, 2000),
+  );
+}
+
+async function performCopyFromTarget(button, target) {
+  const text = target.matches('input, textarea') ? target.value : target.textContent.trim();
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    reportCopyState(button, true);
+  } catch {
+    reportCopyState(button, false);
+  }
+}
+
+let copyListenersRegistered = false;
+function ensureCopyCommandListeners() {
+  if (copyListenersRegistered) return;
+  copyListenersRegistered = true;
+  if ('CommandEvent' in window) {
+    document.addEventListener(
+      'command',
+      (event) => {
+        if (event.command === '--copy' && event.source && event.target) {
+          performCopyFromTarget(event.source, event.target);
+        }
+      },
+      true,
+    );
+  } else {
+    document.addEventListener('click', (event) => {
+      if (event.defaultPrevented) return;
+      const button = event.target.closest('button[command="--copy"]');
+      if (!button) return;
+      const targetId = button.getAttribute('commandfor');
+      const target = targetId ? document.getElementById(targetId) : null;
+      if (target) performCopyFromTarget(button, target);
+    });
+  }
+}
+
+function CopyButton({ value, ariaLabel }) {
+  const targetId = useId();
+  return (
+    <span className="copy-wrap">
+      <span id={targetId} className="sr-copy-source">
+        {value}
+      </span>
+      <button
+        type="button"
+        className="copy-btn"
+        command="--copy"
+        commandfor={targetId}
+        aria-label={ariaLabel}
+      >
+        <span className="copy-icon-copy" aria-hidden="true">
+          <Copy size={14} />
+        </span>
+        <span className="copy-icon-check" aria-hidden="true">
+          <Check size={14} />
+        </span>
+      </button>
+      <span className="copy-tip" role="status" />
+    </span>
+  );
+}
+
+function AddressValue({ address, label }) {
+  return (
+    <span className="address-row-val">
+      <Code size="inherit">{shortAddress(address, 6, 4)}</Code>
+      <CopyButton value={address} ariaLabel={`Скопировать адрес: ${label}`} />
+      <a
+        className="icon-link-btn"
+        href={explorerAddressUrl(address)}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label={`Открыть в Solana Explorer: ${label}`}
+        title="Открыть в Solana Explorer"
+      >
+        <ExternalLink size={14} aria-hidden="true" />
+      </a>
+    </span>
+  );
+}
+
+function VaultEmblem() {
+  return (
+    <span className="brand-logo" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+        <path
+          d="M4.5 7.75L12 3.5l7.5 4.25v8.5L12 20.5l-7.5-4.25v-8.5z"
+          stroke="currentColor"
+          strokeWidth="1.9"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M8.5 12L12 10l3.5 2-3.5 2-3.5-2z"
+          fill="currentColor"
+        />
+      </svg>
+    </span>
+  );
+}
+
+function TickRangeVisualizer({ tickCurrent, widthText, activePosition }) {
+  const width = Number(widthText);
+  const validWidth =
+    Number.isSafeInteger(width) &&
+    width >= TICK_SPACING &&
+    width <= 10000 &&
+    width % TICK_SPACING === 0;
+
+  const hasPool = tickCurrent != null;
+  const center = hasPool ? Math.floor(tickCurrent / TICK_SPACING) * TICK_SPACING : 0;
+  const displayLower = activePosition
+    ? activePosition.tickLower
+    : validWidth
+      ? center - width
+      : center - 600;
+  const displayUpper = activePosition
+    ? activePosition.tickUpper
+    : validWidth
+      ? center + width
+      : center + 600;
+
+  const halfSpan = Math.max(
+    Math.abs((tickCurrent ?? 0) - displayLower),
+    Math.abs(displayUpper - (tickCurrent ?? 0)),
+    600,
+  ) * 1.45;
+  const minAxis = (tickCurrent ?? 0) - halfSpan;
+  const maxAxis = (tickCurrent ?? 0) + halfSpan;
+  const axisRange = Math.max(1, maxAxis - minAxis);
+  const toPct = (tick) => Math.max(0, Math.min(100, ((tick - minAxis) / axisRange) * 100));
+
+  const leftPct = toPct(displayLower);
+  const rightPct = toPct(displayUpper);
+  const currentPct = toPct(tickCurrent ?? 0);
+
+  return (
+    <div className="tick-viz">
+      <div className="tick-viz-head">
+        <Text type="label" size="sm">
+          {activePosition ? 'Активный диапазон позиции' : 'Предпросмотр диапазона тиков'}
+        </Text>
+        <Badge
+          variant={activePosition ? (activePosition.inRange ? 'green' : 'orange') : validWidth ? 'teal' : 'red'}
+          label={
+            activePosition
+              ? activePosition.inRange
+                ? 'Цена в диапазоне'
+                : 'Цена вне диапазона'
+              : validWidth
+                ? `Тики [${displayLower}, ${displayUpper}]`
+                : `Ширина кратна ${TICK_SPACING}`
+          }
+        />
+      </div>
+
+      <div className="tick-track" role="img" aria-label={`Диапазон тиков от ${displayLower} до ${displayUpper}, текущий тик ${tickCurrent ?? 'неизвестен'}`}>
+        <div className="tick-grid-lines" />
+        <div
+          className="tick-band"
+          style={{
+            left: `${leftPct}%`,
+            width: `${Math.max(4, rightPct - leftPct)}%`,
+          }}
+        />
+        {hasPool ? <div className="tick-marker" style={{ left: `${currentPct}%` }} /> : null}
+      </div>
+
+      <div className="tick-scale-row">
+        <div className="tick-scale-col">
+          <Text type="supporting" color="secondary">
+            Мин. цена (тик {displayLower})
+          </Text>
+          <span className="mono">{tickToPrice(displayLower).toFixed(4)} B/A</span>
+        </div>
+        <div className="tick-scale-col tick-scale-col--center">
+          <Text type="supporting" color="secondary">
+            Текущая ({hasPool ? `тик ${tickCurrent}` : 'загрузка'})
+          </Text>
+          <span className="mono">
+            {hasPool ? `${tickToPrice(tickCurrent).toFixed(4)} B/A` : '—'}
+          </span>
+        </div>
+        <div className="tick-scale-col tick-scale-col--end">
+          <Text type="supporting" color="secondary">
+            Макс. цена (тик {displayUpper})
+          </Text>
+          <span className="mono">{tickToPrice(displayUpper).toFixed(4)} B/A</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatDisplayAmount(n) {
+  const plain = formatAmount(n);
+  const [intPart, decPart] = plain.split('.');
+  const grouped = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '\u202F');
+  return `${grouped}.${decPart}`;
+}
+
+function getInitialThemeMode() {
+  try {
+    const saved = localStorage.getItem('vault-theme-mode');
+    if (saved === 'light' || saved === 'dark') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+}
+
+function App() {
+  const walletRef = useRef(null);
+  const busyRef = useRef(false);
+
+  const [themeMode, setThemeMode] = useState(getInitialThemeMode);
+  const [snapshot, setSnapshot] = useState(null);
+  const [networkVerified, setNetworkVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [activeAction, setActiveAction] = useState(null);
+
+  // User vault form state
+  const [amountInput, setAmountInput] = useState('1');
+
+  // Admin Raydium strategy form state
+  const [direction, setDirection] = useState('ab');
+  const [swapAmount, setSwapAmount] = useState('1');
+  const [widthInput, setWidthInput] = useState('600');
+  const [liquidityInput, setLiquidityInput] = useState('250000000');
+  const [capInput, setCapInput] = useState('25');
+
+  // UI state
+  const [architectureTab, setArchitectureTab] = useState('accounts');
+  const [txTab, setTxTab] = useState('session');
+  const [wsLive, setWsLive] = useState(false);
+  const [cardHistory, setCardHistory] = useState([]);
+  const [cardHistoryLoading, setCardHistoryLoading] = useState(false);
+  const [statusState, setStatusState] = useState({
+    tone: 'neutral',
+    text: 'Выберите действие',
+    signature: null,
+  });
+  const [txHistory, setTxHistory] = useState([]);
+
+  useEffect(() => {
+    ensureCopyCommandListeners();
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeMode;
+    try {
+      localStorage.setItem('vault-theme-mode', themeMode);
+    } catch {
+      // ignore
+    }
+  }, [themeMode]);
+
+  const setStatus = useCallback((tone, text, signature = null) => {
+    setStatusState({ tone, text, signature });
+  }, []);
+
+  const refreshData = useCallback(async () => {
+    const next = await fetchDashboardSnapshot(walletRef.current);
+    setSnapshot(next);
+    if (next.userCardPda) {
+      setCardHistoryLoading(true);
+      fetchUserCardHistory(next.userCardPda, 8)
+        .then((items) => setCardHistory(items))
+        .finally(() => setCardHistoryLoading(false));
+    } else {
+      setCardHistory([]);
+    }
+    return next;
+  }, []);
+
+  const runTask = useCallback(
+    async (taskName, fn) => {
+      if (busyRef.current) return;
+      busyRef.current = true;
+      setBusy(true);
+      setActiveAction(taskName);
+      let submittedSig = null;
+      const trackSig = (sig) => {
+        submittedSig = sig;
+        setStatus('pending', 'Отправлено, ожидаю подтверждение', sig);
+      };
+      try {
+        await fn(trackSig);
+      } catch (err) {
+        const sig = err?.signature || submittedSig;
+        const message = err?.message || String(err);
+        setStatus('error', message, sig);
+        if (ACTION_LABELS[taskName] && sig) {
+          setTxHistory((prev) => [
+            {
+              id: `${Date.now()}-${sig.slice(0, 6)}`,
+              action: ACTION_LABELS[taskName],
+              sig,
+              ok: false,
+              time: new Date().toLocaleTimeString('ru-RU', {
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+              }),
+            },
+            ...prev.slice(0, 14),
+          ]);
+        }
+      } finally {
+        busyRef.current = false;
+        setBusy(false);
+        setActiveAction(null);
+      }
+    },
+    [setStatus],
+  );
+
+  // Initial load: verify Solana Devnet genesis hash and read live on-chain state
+  useEffect(() => {
+    runTask('init', async () => {
+      await assertDevnetNetwork();
+      setNetworkVerified(true);
+      await refreshData();
+    });
+  }, [runTask, refreshData]);
+
+  // Live VaultState subscription via WebSocket onAccountChange
+  useEffect(() => {
+    if (!networkVerified) return undefined;
+    const sub = subscribeVaultChanges(() => {
+      if (busyRef.current) return;
+      refreshData().catch(() => {});
+    });
+    setWsLive(sub.active);
+    return () => {
+      sub.unsubscribe();
+      setWsLive(false);
+    };
+  }, [networkVerified, refreshData]);
+
+  const handleConnect = useCallback(() => {
+    runTask('connect', async () => {
+      const provider = detectWalletProvider();
+      if (!provider?.connect || !provider.signTransaction) {
+        throw new Error(
+          'Не найден Phantom или Solflare. Откройте страницу в браузере с расширением и выберите Devnet.',
+        );
+      }
+      const res = await provider.connect();
+      if (!provider.publicKey && res?.publicKey) {
+        provider.publicKey = res.publicKey;
+      }
+      walletRef.current = provider;
+      await refreshData();
+      setStatus(
+        'success',
+        'Кошелёк подключён. Подписывайте только после проверки сети и суммы.',
+        null,
+      );
+    });
+  }, [runTask, refreshData, setStatus]);
+
+  const handleRefresh = useCallback(() => {
+    runTask('refresh', async () => {
+      await assertDevnetNetwork();
+      setNetworkVerified(true);
+      await refreshData();
+    });
+  }, [runTask, refreshData]);
+
+  const handleProtocolAction = useCallback(
+    (actionName) => {
+      runTask(actionName, async (trackSig) => {
+        const user = getWalletAddress(walletRef.current);
+        if (!user) {
+          throw new Error('Сначала подключите кошелёк');
+        }
+        await assertDevnetNetwork();
+        setNetworkVerified(true);
+        const vault = await fetchVaultState();
+        setStatus('pending', 'Подготовка транзакции', null);
+
+        let sig;
+        if (actionName === 'deposit' || actionName === 'withdraw') {
+          sig = await executeUserAction({
+            wallet: walletRef.current,
+            action: actionName,
+            amountText: amountInput,
+            vault,
+            onSubmitted: trackSig,
+          });
+        } else {
+          sig = await executeAdminAction({
+            wallet: walletRef.current,
+            action: actionName,
+            vault,
+            direction,
+            swapAmountText: swapAmount,
+            widthText: widthInput,
+            liquidityText: liquidityInput,
+            capText: capInput,
+            onSubmitted: trackSig,
+          });
+        }
+
+        setStatus('success', 'Подтверждено', sig);
+        setTxHistory((prev) => [
+          {
+            id: `${Date.now()}-${sig.slice(0, 6)}`,
+            action: ACTION_LABELS[actionName] || actionName,
+            sig,
+            ok: true,
+            time: new Date().toLocaleTimeString('ru-RU', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            }),
+          },
+          ...prev.slice(0, 14),
+        ]);
+
+        try {
+          await refreshData();
+        } catch {
+          setStatus(
+            'success',
+            'Транзакция подтверждена, балансы можно обновить вручную',
+            sig,
+          );
+        }
+      });
+    },
+    [
+      runTask,
+      amountInput,
+      direction,
+      swapAmount,
+      widthInput,
+      liquidityInput,
+      capInput,
+      setStatus,
+      refreshData,
+    ],
+  );
+
+  const vault = snapshot?.vault ?? null;
+  const posActive = isPositionActive(vault);
+  const strategyBlocksUsers = Boolean(vault && (posActive || vault.quote !== 0n));
+  const isAdmin = Boolean(snapshot?.isAdmin);
+
+  const sharePriceRaw = useMemo(() => {
+    if (!snapshot || !vault) return null;
+    const totalTokens = vault.totalTokens || snapshot.vaultBalanceA;
+    return computeSharePriceRaw(totalTokens, vault.shares);
+  }, [snapshot, vault]);
+
+  // Exact Anchor formula preview for current amount input
+  const amountPreview = useMemo(() => {
+    if (!snapshot || !vault) return { valid: false, error: null, depositShares: null, withdrawA: null };
+    const trimmed = amountInput.trim();
+    if (!trimmed) return { valid: false, error: null, depositShares: null, withdrawA: null };
+    try {
+      const parsed = parseTokenAmount(trimmed);
+      const totalTokens = vault.totalTokens || snapshot.vaultBalanceA;
+      return {
+        valid: true,
+        error: null,
+        depositShares: estimateDepositShares(parsed, totalTokens, vault.shares),
+        withdrawA: estimateWithdrawTokens(parsed, totalTokens, vault.shares),
+      };
+    } catch (e) {
+      return { valid: false, error: e.message, depositShares: null, withdrawA: null };
+    }
+  }, [amountInput, snapshot, vault]);
+
+  const balancesSummaryText = useMemo(() => {
+    if (!snapshot || !vault) return 'Загрузка…';
+    const basePart = `В хранилище: ${formatAmount(snapshot.vaultBalanceA)} A, ${formatAmount(snapshot.vaultBalanceB)} B. Выпущено долей: ${formatAmount(vault.shares)}.`;
+    if (snapshot.user) {
+      return `${basePart} У вас: ${formatAmount(snapshot.userBalanceA)} A и ${formatAmount(snapshot.userShares)} долей.`;
+    }
+    return basePart;
+  }, [snapshot, vault]);
+
+  const stateSummaryText = useMemo(() => {
+    if (!vault) return 'Синхронизация состояния хранилища…';
+    if (posActive) return `Позиция открыта: ${vault.position.toBase58()}`;
+    if (vault.quote !== 0n) return 'Сначала обменяйте B обратно в A.';
+    return 'Позиция закрыта, вклад и вывод доступны.';
+  }, [vault, posActive]);
+
+  const strategyStatusMeta = useMemo(() => {
+    if (!vault) return { dot: 'neutral', badge: 'neutral', text: 'Загрузка' };
+    if (posActive) return { dot: 'accent', badge: 'blue', text: 'Позиция открыта' };
+    if (vault.quote !== 0n) return { dot: 'warning', badge: 'orange', text: 'Нужен обмен B → A' };
+    return { dot: 'success', badge: 'green', text: 'Вклад и вывод открыты' };
+  }, [vault, posActive]);
+
+  const widthValidation = useMemo(() => {
+    const w = Number(widthInput);
+    if (!Number.isSafeInteger(w) || w < TICK_SPACING || w > 10000 || w % TICK_SPACING !== 0) {
+      return {
+        type: 'error',
+        message: `Целое число от ${TICK_SPACING} до 10000, кратное ${TICK_SPACING}`,
+      };
+    }
+    return undefined;
+  }, [widthInput]);
+
+  return (
+    <Theme theme={neutralTheme} mode={themeMode}>
+      <AppShell
+        height="auto"
+        variant="elevated"
+        topNav={
+          <TopNav
+            label="Навигация Liquidity Vault"
+            heading={
+              <div className="brand-mark">
+                <VaultEmblem />
+                <div className="brand-title-group">
+                  <span className="brand-name">Liquidity Vault</span>
+                  <span className="brand-sub">Raydium CLMM · Anchor CPI</span>
+                </div>
+              </div>
+            }
+            endContent={
+              <div className="nav-controls">
+                <span
+                  className="network-pill"
+                  title={
+                    wsLive
+                      ? 'Сеть Solana Devnet подтверждена по genesis hash; активна подписка onAccountChange'
+                      : 'Подключение проверено по genesis hash Solana Devnet'
+                  }
+                >
+                  <StatusDot
+                    variant={networkVerified ? 'success' : 'neutral'}
+                    label={networkVerified ? 'Сеть Solana Devnet подтверждена' : 'Проверка сети Devnet'}
+                    isPulsing={networkVerified}
+                  />
+                  <span>{wsLive ? 'Solana Devnet · Live' : 'Solana Devnet'}</span>
+                </span>
+
+                <Button
+                  id="refresh"
+                  variant="ghost"
+                  size="sm"
+                  isIconOnly
+                  label="Обновить данные"
+                  tooltip="Обновить из Devnet"
+                  isDisabled={busy}
+                  isLoading={activeAction === 'refresh'}
+                  icon={<RefreshCw size={15} />}
+                  onClick={handleRefresh}
+                />
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  isIconOnly
+                  label={themeMode === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+                  tooltip={themeMode === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+                  icon={themeMode === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+                  onClick={() => setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                />
+
+                <Button
+                  id="connect"
+                  variant={snapshot?.user ? 'secondary' : 'primary'}
+                  size="sm"
+                  label={
+                    snapshot?.user
+                      ? shortAddress(snapshot.user, 4, 4)
+                      : 'Подключить Phantom / Solflare'
+                  }
+                  isDisabled={busy}
+                  isLoading={activeAction === 'connect'}
+                  icon={<Wallet size={15} />}
+                  endContent={
+                    isAdmin ? <Badge variant="teal" label="Admin" /> : undefined
+                  }
+                  onClick={handleConnect}
+                />
+              </div>
+            }
+          />
+        }
+      >
+        <div className="vault-page">
+          {/* Protocol Header & Live On-Chain Telemetry Strip */}
+          <section className="protocol-band" aria-label="Сводка хранилища">
+            <div className="protocol-header">
+              <div className="protocol-heading-wrap">
+                <Heading level={1}>Хранилище ликвидности</Heading>
+                <Text type="supporting" color="secondary">
+                  Управление общим пулом токена A и концентрированной ликвидностью Raydium CLMM в тестовой сети Devnet.
+                </Text>
+              </div>
+              <div className="protocol-meta-row">
+                <span id="wallet" className="wallet-meta-chip">
+                  {snapshot?.user ? (
+                    <>
+                      <span>Кошелёк:</span>
+                      <span className="mono">{shortAddress(snapshot.user, 6, 6)}</span>
+                    </>
+                  ) : (
+                    'Кошелёк не подключён'
+                  )}
+                </span>
+                {snapshot?.user ? (
+                  <CopyButton
+                    value={snapshot.user}
+                    ariaLabel="Скопировать адрес подключённого кошелька"
+                  />
+                ) : null}
+              </div>
+            </div>
+
+            <div className="telemetry-strip">
+              <div className="telemetry-cell">
+                <span className="telemetry-label">
+                  <Coins size={14} aria-hidden="true" />
+                  Баланс Vault (Token A)
+                </span>
+                <div className="telemetry-value">
+                  {snapshot ? formatDisplayAmount(snapshot.vaultBalanceA) : '—'}
+                  <span className="telemetry-unit">A</span>
+                </div>
+                <span className="telemetry-sub">
+                  Quote B: {snapshot ? formatDisplayAmount(snapshot.vaultBalanceB) : '—'} B
+                </span>
+              </div>
+
+              <div className="telemetry-cell">
+                <span className="telemetry-label">
+                  <Layers size={14} aria-hidden="true" />
+                  Курс 1 доли
+                </span>
+                <div className="telemetry-value">
+                  {sharePriceRaw != null ? formatDisplayAmount(sharePriceRaw) : '—'}
+                  <span className="telemetry-unit">A</span>
+                </div>
+                <span className="telemetry-sub">
+                  Выпущено долей: {vault ? formatDisplayAmount(vault.shares) : '—'}
+                </span>
+              </div>
+
+              <div className="telemetry-cell">
+                <span className="telemetry-label">
+                  <ArrowLeftRight size={14} aria-hidden="true" />
+                  Пул Raydium CLMM
+                </span>
+                <div className="telemetry-value">
+                  {snapshot?.poolInfo ? snapshot.poolInfo.price : '—'}
+                  <span className="telemetry-unit">B/A</span>
+                </div>
+                <span className="telemetry-sub">
+                  {snapshot?.poolInfo
+                    ? `Тик ${snapshot.poolInfo.tickCurrent} · шаг ${TICK_SPACING} · ${(TRADE_FEE_RATE / 10000).toFixed(2)}%`
+                    : 'Чтение пула из RPC…'}
+                </span>
+              </div>
+
+              <div className="telemetry-cell">
+                <span className="telemetry-label">
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  Режим стратегии
+                </span>
+                <div>
+                  <Badge
+                    variant={strategyStatusMeta.badge}
+                    label={strategyStatusMeta.text}
+                    icon={
+                      <StatusDot
+                        variant={strategyStatusMeta.dot}
+                        label={strategyStatusMeta.text}
+                      />
+                    }
+                  />
+                </div>
+                <span className="telemetry-sub">
+                  {posActive
+                    ? `Позиция ${shortAddress(vault.position.toBase58(), 5, 4)}`
+                    : vault?.quote
+                      ? `Остаток quote: ${formatAmount(vault.quote)} B`
+                      : 'Доступен депозит и вывод'}
+                </span>
+              </div>
+            </div>
+
+            <div className="telemetry-ticker">
+              <output id="balances">{balancesSummaryText}</output>
+              <p id="state" className="state-readout">
+                <StatusDot
+                  variant={strategyStatusMeta.dot}
+                  label={strategyStatusMeta.text}
+                />
+                <span>{stateSummaryText}</span>
+              </p>
+            </div>
+          </section>
+
+          {/* Main Asymmetric Two-Column Workspace */}
+          <div className="workspace-grid">
+            {/* Primary Left Column: User Vault Actions + Admin Strategy Workbench */}
+            <div className="workspace-col">
+              {/* User Deposit / Withdraw Card */}
+              <Card padding={5} elevation="none">
+                <VStack gap={4}>
+                  <div className="card-header-stack">
+                    <div className="card-header-row">
+                      <Heading level={2}>Вклад и вывод</Heading>
+                      <Badge
+                        variant={strategyBlocksUsers ? 'orange' : 'green'}
+                        label={strategyBlocksUsers ? 'Пауза (стратегия активна)' : 'Открыто'}
+                      />
+                    </div>
+                    <Text type="supporting" color="secondary">
+                      Вносите токен A для выпуска share-токенов или сжигайте доли для возврата A пропорционально балансу хранилища.
+                    </Text>
+                  </div>
+
+                  {snapshot?.user ? (
+                    <div className="user-holdings-bar">
+                      <div className="holding-item">
+                        <span className="holding-label">Доступно Token A</span>
+                        <span className="holding-val">{formatDisplayAmount(snapshot.userBalanceA)} A</span>
+                      </div>
+                      <div className="holding-item">
+                        <span className="holding-label">Ваши доли (Shares)</span>
+                        <span className="holding-val">{formatDisplayAmount(snapshot.userShares)}</span>
+                      </div>
+                      <div className="holding-item">
+                        <span className="holding-label">Учтено в UserCard</span>
+                        <span className="holding-val">
+                          {snapshot.userCard
+                            ? `${formatDisplayAmount(snapshot.userCard.deposited)} A`
+                            : 'Создастся при вкладе'}
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {strategyBlocksUsers ? (
+                    <Banner
+                      status="warning"
+                      title="Ввод и вывод временно заблокированы контрактом"
+                      description={
+                        posActive
+                          ? 'У хранилища есть активная позиция в Raydium CLMM. Сначала администратор должен закрыть позицию и обменять остаток B обратно в A.'
+                          : 'В хранилище остался баланс токена B. Сначала администратор должен обменять весь B обратно в A.'
+                      }
+                    />
+                  ) : null}
+
+                  <VStack gap={2}>
+                    <TextInput
+                      id="amount"
+                      label="Количество (токен A для вклада / доли для вывода)"
+                      description="Положительное число, до 6 знаков после точки"
+                      value={amountInput}
+                      onChange={(val) => setAmountInput(val)}
+                      inputMode="decimal"
+                      autoComplete="off"
+                      placeholder="1.000000"
+                      width="100%"
+                      status={
+                        amountPreview.error
+                          ? { type: 'error', message: amountPreview.error }
+                          : undefined
+                      }
+                    />
+
+                    <div className="preset-row" role="group" aria-label="Быстрый выбор суммы">
+                      {['0.5', '1', '5', '10'].map((val) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className="preset-chip"
+                          disabled={busy}
+                          onClick={() => setAmountInput(val)}
+                        >
+                          {val}
+                        </button>
+                      ))}
+                      {snapshot?.user && snapshot.userBalanceA > 0n ? (
+                        <button
+                          type="button"
+                          className="preset-chip preset-chip--accent"
+                          disabled={busy}
+                          onClick={() => setAmountInput(formatAmount(snapshot.userBalanceA))}
+                        >
+                          Макс A
+                        </button>
+                      ) : null}
+                      {snapshot?.user && snapshot.userShares > 0n ? (
+                        <button
+                          type="button"
+                          className="preset-chip preset-chip--accent"
+                          disabled={busy}
+                          onClick={() => setAmountInput(formatAmount(snapshot.userShares))}
+                        >
+                          Макс доли
+                        </button>
+                      ) : null}
+                    </div>
+                  </VStack>
+
+                  <div className="preview-box" aria-label="Расчёт по текущему курсу ончейн">
+                    <div className="preview-item">
+                      <span className="preview-label">Вклад ({amountInput.trim() || '0'} A) → вы получите</span>
+                      <span className="preview-val">
+                        {amountPreview.valid && amountPreview.depositShares != null
+                          ? `≈ ${formatDisplayAmount(amountPreview.depositShares)} shares`
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="preview-item">
+                      <span className="preview-label">Вывод ({amountInput.trim() || '0'} shares) → вы получите</span>
+                      <span className="preview-val">
+                        {amountPreview.valid && amountPreview.withdrawA != null
+                          ? `≈ ${formatDisplayAmount(amountPreview.withdrawA)} A`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="action-row--split">
+                    <Button
+                      data-action="deposit"
+                      variant="primary"
+                      size="md"
+                      width="100%"
+                      label="Внести"
+                      isDisabled={busy}
+                      isLoading={activeAction === 'deposit'}
+                      icon={<ArrowDownToLine size={16} />}
+                      onClick={() => handleProtocolAction('deposit')}
+                    />
+                    <Button
+                      data-action="withdraw"
+                      variant="secondary"
+                      size="md"
+                      width="100%"
+                      label="Вывести доли"
+                      isDisabled={busy}
+                      isLoading={activeAction === 'withdraw'}
+                      icon={<ArrowUpFromLine size={16} />}
+                      onClick={() => handleProtocolAction('withdraw')}
+                    />
+                  </div>
+                </VStack>
+              </Card>
+
+              {/* Non-admin informational banner */}
+              {!isAdmin ? (
+                <Banner
+                  status="info"
+                  title="Стратегия Raydium CLMM защищена проверкой администратора"
+                  description={
+                    vault
+                      ? `Инструкции swap, open_position, collect_fees и close_position доступны только адресу администратора из VaultState (${shortAddress(vault.admin.toBase58(), 6, 4)}). Администратор не может вывести средства вкладчиков на свой кошелёк.`
+                      : 'Панель управления Raydium CLMM появится автоматически после подключения кошелька администратора.'
+                  }
+                />
+              ) : null}
+
+              {/* Admin Raydium Strategy Panel (#admin kept hidden when !isAdmin for test_live.py + security clarity) */}
+              <section id="admin" hidden={!isAdmin} aria-label="Панель администратора Raydium">
+                <Card padding={5} elevation="none">
+                  <VStack gap={4}>
+                    <div className="card-header-stack">
+                      <div className="card-header-row">
+                        <Heading level={2}>Управление Raydium CLMM</Heading>
+                        <Badge variant="teal" label="Администратор" />
+                      </div>
+                      <Text type="supporting" color="secondary">
+                        CPI-операции от имени VaultState PDA в фиксированном пуле {shortAddress(ADDRESSES.poolId, 5, 4)}.
+                      </Text>
+                    </div>
+
+                    {snapshot?.positionInfo ? (
+                      <div className="active-pos-box">
+                        <div className="card-header-row">
+                          <Text type="label" size="sm">
+                            Открытая позиция Raydium CLMM
+                          </Text>
+                          <AddressValue
+                            address={snapshot.positionInfo.address}
+                            label="Позиция CLMM"
+                          />
+                        </div>
+                        <div className="active-pos-grid">
+                          <div className="holding-item">
+                            <span className="holding-label">Диапазон тиков</span>
+                            <span className="holding-val mono">
+                              [{snapshot.positionInfo.tickLower}, {snapshot.positionInfo.tickUpper}]
+                            </span>
+                          </div>
+                          <div className="holding-item">
+                            <span className="holding-label">Ликвидность (raw)</span>
+                            <span className="holding-val mono">{snapshot.positionInfo.liquidity}</span>
+                          </div>
+                          <div className="holding-item">
+                            <span className="holding-label">NFT позиции (T-2022)</span>
+                            <span className="holding-val mono">
+                              {shortAddress(snapshot.positionInfo.nftMint, 5, 4)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* Zone A: Swap CPI */}
+                    <VStack gap={3}>
+                      <Heading level={3}>Обмен в пуле (Swap CPI)</Heading>
+
+                      <div className="swap-grid">
+                        <Field label="Направление" inputID="direction" width="100%">
+                          <div className="select-control-wrap">
+                            <select
+                              id="direction"
+                              className="vault-select"
+                              value={direction}
+                              disabled={busy}
+                              onChange={(e) => setDirection(e.target.value)}
+                            >
+                              <option value="ab">A → B</option>
+                              <option value="ba">B → A</option>
+                            </select>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              isIconOnly
+                              label="Поменять направление обмена"
+                              isDisabled={busy}
+                              icon={<ArrowLeftRight size={15} />}
+                              onClick={() => setDirection((d) => (d === 'ab' ? 'ba' : 'ab'))}
+                            />
+                          </div>
+                        </Field>
+
+                        <TextInput
+                          id="swapAmount"
+                          label={`Количество (${direction === 'ab' ? 'Token A' : 'Token B'})`}
+                          value={swapAmount}
+                          onChange={(val) => setSwapAmount(val)}
+                          inputMode="decimal"
+                          autoComplete="off"
+                          width="100%"
+                        />
+                      </div>
+
+                      <div className="action-row" style={{ justifyContent: 'space-between' }}>
+                        <div className="preset-row" role="group" aria-label="Быстрые суммы для обмена">
+                          {['1', '5', '10'].map((val) => (
+                            <button
+                              key={val}
+                              type="button"
+                              className="preset-chip"
+                              disabled={busy}
+                              onClick={() => setSwapAmount(val)}
+                            >
+                              {val} {direction === 'ab' ? 'A' : 'B'}
+                            </button>
+                          ))}
+                          {snapshot && snapshot.vaultBalanceB > 0n ? (
+                            <button
+                              type="button"
+                              className="preset-chip preset-chip--accent"
+                              disabled={busy}
+                              onClick={() => {
+                                setDirection('ba');
+                                setSwapAmount(formatAmount(snapshot.vaultBalanceB));
+                              }}
+                            >
+                              Весь остаток B ({formatAmount(snapshot.vaultBalanceB)})
+                            </button>
+                          ) : null}
+                        </div>
+
+                        <Button
+                          data-action="swap"
+                          variant="primary"
+                          size="md"
+                          label="Обменять"
+                          isDisabled={busy}
+                          isLoading={activeAction === 'swap'}
+                          icon={<ArrowLeftRight size={15} />}
+                          onClick={() => handleProtocolAction('swap')}
+                        />
+                      </div>
+
+                      <Text type="supporting" color="secondary">
+                        Минимальный выход вычисляется через Raydium SDK с защитой от проскальзывания 1%.
+                      </Text>
+                    </VStack>
+
+                    <Divider />
+
+                    {/* Zone B: Concentrated Liquidity Position */}
+                    <VStack gap={3}>
+                      <div className="card-header-row">
+                        <Heading level={3}>Концентрированная позиция (CLMM)</Heading>
+                        <div className="preset-row" role="group" aria-label="Шаблоны ширины диапазона">
+                          {[
+                            { label: '±300', val: '300' },
+                            { label: '±600', val: '600' },
+                            { label: '±1200', val: '1200' },
+                          ].map((preset) => (
+                            <button
+                              key={preset.val}
+                              type="button"
+                              className="preset-chip"
+                              disabled={busy}
+                              onClick={() => setWidthInput(preset.val)}
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            className="preset-chip"
+                            disabled={busy}
+                            onClick={() => setLiquidityInput('50000000')}
+                          >
+                            Ликв. 50M
+                          </button>
+                        </div>
+                      </div>
+
+                      <TickRangeVisualizer
+                        tickCurrent={snapshot?.poolInfo?.tickCurrent ?? null}
+                        widthText={widthInput}
+                        activePosition={snapshot?.positionInfo ?? null}
+                      />
+
+                      <div className="clmm-params-grid">
+                        <TextInput
+                          id="width"
+                          label="Полуширина (тиков)"
+                          description={`Шаг пула: ${TICK_SPACING}`}
+                          value={widthInput}
+                          onChange={(val) => setWidthInput(val)}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          width="100%"
+                          status={widthValidation}
+                        />
+                        <TextInput
+                          id="liquidity"
+                          label="Ликвидность (raw)"
+                          description="Положительное целое u128"
+                          value={liquidityInput}
+                          onChange={(val) => setLiquidityInput(val)}
+                          inputMode="numeric"
+                          autoComplete="off"
+                          width="100%"
+                        />
+                        <TextInput
+                          id="cap"
+                          label="Макс. на токен"
+                          description="Лимит A и B при открытии"
+                          value={capInput}
+                          onChange={(val) => setCapInput(val)}
+                          inputMode="decimal"
+                          autoComplete="off"
+                          width="100%"
+                        />
+                      </div>
+
+                      <div className="action-row--triple">
+                        <Button
+                          data-action="open"
+                          variant="primary"
+                          size="md"
+                          width="100%"
+                          label="Открыть позицию"
+                          isDisabled={busy}
+                          isLoading={activeAction === 'open'}
+                          icon={<Layers size={15} />}
+                          onClick={() => handleProtocolAction('open')}
+                        />
+                        <Button
+                          data-action="fees"
+                          variant="secondary"
+                          size="md"
+                          width="100%"
+                          label="Собрать комиссии"
+                          isDisabled={busy}
+                          isLoading={activeAction === 'fees'}
+                          icon={<Coins size={15} />}
+                          onClick={() => handleProtocolAction('fees')}
+                        />
+                        <Button
+                          data-action="close"
+                          variant="destructive"
+                          size="md"
+                          width="100%"
+                          label="Закрыть позицию"
+                          isDisabled={busy}
+                          isLoading={activeAction === 'close'}
+                          icon={<XCircle size={15} />}
+                          onClick={() => handleProtocolAction('close')}
+                        />
+                      </div>
+
+                      <Text type="supporting" color="secondary">
+                        Закрытие объединяет remove_liquidity и close_position в одной транзакции. Лимит цены закрытия рассчитан с допуском 1%.
+                      </Text>
+                    </VStack>
+                  </VStack>
+                </Card>
+              </section>
+            </div>
+
+            {/* Secondary Right Rail: Live Transaction Status + On-Chain Accounts & Architecture */}
+            <aside className="workspace-col" aria-label="Транзакции и ончейн-аккаунты">
+              {/* Transaction Status & Session Log */}
+              <Card padding={5} elevation="none">
+                <VStack gap={3}>
+                  <div className="card-header-row">
+                    <Heading level={2}>Транзакция</Heading>
+                    {txHistory.length > 0 ? (
+                      <Badge variant="neutral" label={`Сессия: ${txHistory.length}`} />
+                    ) : null}
+                  </div>
+
+                  {busy ? (
+                    <progress className="tx-progress" aria-label="Выполнение запроса Solana Devnet" />
+                  ) : null}
+
+                  <div className={`status-box status-box--${statusState.tone}`}>
+                    <output id="status" className="status-output" aria-live="polite">
+                      <span>{statusState.text}</span>
+                      {statusState.signature ? (
+                        <a
+                          className="status-explorer-link"
+                          href={explorerTxUrl(statusState.signature)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          Открыть в Explorer
+                          <ExternalLink size={13} aria-hidden="true" />
+                        </a>
+                      ) : null}
+                    </output>
+                  </div>
+
+                  <TabList
+                    role="tablist"
+                    value={txTab}
+                    onChange={setTxTab}
+                    size="sm"
+                    layout="fill"
+                    hasDivider
+                  >
+                    <Tab
+                      value="session"
+                      label={txHistory.length > 0 ? `Сессия (${txHistory.length})` : 'Сессия'}
+                      panelId="panel-tx-session"
+                    />
+                    <Tab
+                      value="card"
+                      label={cardHistory.length > 0 ? `UserCard (${cardHistory.length})` : 'UserCard'}
+                      panelId="panel-tx-card"
+                    />
+                    <Tab
+                      value="evidence"
+                      label={`Эталон (${EVIDENCE_TXS.length})`}
+                      panelId="panel-tx-evidence"
+                    />
+                  </TabList>
+
+                  {txTab === 'session' ? (
+                    <div id="panel-tx-session" role="tabpanel">
+                      {txHistory.length > 0 ? (
+                        <ul className="tx-history-list">
+                          {txHistory.map((item) => (
+                            <li key={item.id} className="tx-history-item">
+                              <div className="tx-history-meta">
+                                <Text type="label" size="sm">
+                                  {item.action}
+                                </Text>
+                                <Text type="supporting" color="secondary" hasTabularNumbers>
+                                  {item.time} · {shortAddress(item.sig, 6, 6)}
+                                </Text>
+                              </div>
+                              <div className="tx-history-actions">
+                                <Badge
+                                  variant={item.ok ? 'green' : 'red'}
+                                  label={item.ok ? 'OK' : 'Err'}
+                                />
+                                <CopyButton
+                                  value={item.sig}
+                                  ariaLabel={`Скопировать подпись транзакции: ${item.action}`}
+                                />
+                                <a
+                                  className="icon-link-btn"
+                                  href={explorerTxUrl(item.sig)}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`Открыть транзакцию в Explorer: ${item.action}`}
+                                >
+                                  <ExternalLink size={14} aria-hidden="true" />
+                                </a>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <Text type="supporting" color="secondary">
+                          Подписанные в этой сессии транзакции появятся здесь со ссылками на Solana Explorer.
+                        </Text>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {txTab === 'card' ? (
+                    <div id="panel-tx-card" role="tabpanel">
+                      {!snapshot?.user ? (
+                        <Text type="supporting" color="secondary">
+                          Подключите кошелёк, чтобы загрузить ончейн-историю вашей карточки UserCard из Solana Devnet.
+                        </Text>
+                      ) : cardHistoryLoading && cardHistory.length === 0 ? (
+                        <Text type="supporting" color="secondary">
+                          Загрузка подписей UserCard (getSignaturesForAddress)…
+                        </Text>
+                      ) : cardHistory.length > 0 ? (
+                        <ul className="tx-history-list">
+                          {cardHistory.map((item) => {
+                            const formattedTime = item.blockTime
+                              ? new Date(item.blockTime).toLocaleString('ru-RU', {
+                                  day: '2-digit',
+                                  month: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : `Слот ${item.slot}`;
+                            return (
+                              <li key={item.sig} className="tx-history-item">
+                                <div className="tx-history-meta">
+                                  <Text type="label" size="sm" hasTabularNumbers>
+                                    {shortAddress(item.sig, 7, 6)}
+                                  </Text>
+                                  <Text type="supporting" color="secondary" hasTabularNumbers>
+                                    {formattedTime} · slot {item.slot}
+                                  </Text>
+                                </div>
+                                <div className="tx-history-actions">
+                                  <Badge
+                                    variant={item.ok ? 'green' : 'red'}
+                                    label={item.ok ? 'OK' : 'Err'}
+                                  />
+                                  <CopyButton
+                                    value={item.sig}
+                                    ariaLabel={`Скопировать подпись UserCard: ${shortAddress(item.sig, 5, 4)}`}
+                                  />
+                                  <a
+                                    className="icon-link-btn"
+                                    href={explorerTxUrl(item.sig)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`Открыть транзакцию UserCard в Explorer`}
+                                  >
+                                    <ExternalLink size={14} aria-hidden="true" />
+                                  </a>
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : (
+                        <Text type="supporting" color="secondary">
+                          Для этого кошелька пока нет ончейн-транзакций по UserCard.
+                        </Text>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {txTab === 'evidence' ? (
+                    <div id="panel-tx-evidence" role="tabpanel">
+                      <ul className="evidence-list">
+                        {EVIDENCE_TXS.map((tx) => (
+                          <li key={tx.id} className="evidence-row">
+                            <Text type="supporting" color="primary">
+                              {tx.label}
+                            </Text>
+                            <a
+                              className="evidence-link"
+                              href={explorerTxUrl(tx.sig)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {shortAddress(tx.sig, 5, 4)}
+                              <ExternalLink size={12} aria-hidden="true" />
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ) : null}
+                </VStack>
+              </Card>
+
+              {/* Accounts & PDA Architecture Explorer */}
+              <Card padding={5} elevation="none">
+                <VStack gap={3}>
+                  <Heading level={2}>Ончейн-структура</Heading>
+
+                  <TabList
+                    role="tablist"
+                    value={architectureTab}
+                    onChange={setArchitectureTab}
+                    size="sm"
+                    layout="fill"
+                    hasDivider
+                  >
+                    <Tab value="accounts" label="Аккаунты Devnet" panelId="panel-accounts" />
+                    <Tab value="pda" label="Схема PDA" panelId="panel-pda" />
+                  </TabList>
+
+                  {architectureTab === 'accounts' ? (
+                    <div id="panel-accounts" role="tabpanel">
+                    <MetadataList orientation="vertical" columns="single">
+                      <MetadataListItem label="Программа">
+                        <AddressValue address={ADDRESSES.program} label="Программа simple_vault" />
+                      </MetadataListItem>
+                      <MetadataListItem label="VaultState PDA">
+                        <AddressValue address={ADDRESSES.vaultState} label="VaultState PDA" />
+                      </MetadataListItem>
+                      <MetadataListItem label="Хранилище A">
+                        <AddressValue address={ADDRESSES.vaultTokenA} label="Хранилище токена A" />
+                      </MetadataListItem>
+                      <MetadataListItem label="Счёт Quote B">
+                        <AddressValue address={ADDRESSES.vaultQuoteB} label="Quote ATA токена B" />
+                      </MetadataListItem>
+                      <MetadataListItem label="Share Mint">
+                        <AddressValue address={ADDRESSES.shareMint} label="Share Mint PDA" />
+                      </MetadataListItem>
+                      <MetadataListItem label="Пул Raydium">
+                        <AddressValue address={ADDRESSES.poolId} label="Пул Raydium CLMM" />
+                      </MetadataListItem>
+                      {vault ? (
+                        <MetadataListItem label="Администратор">
+                          <AddressValue address={vault.admin.toBase58()} label="Администратор Vault" />
+                        </MetadataListItem>
+                      ) : null}
+                      {snapshot?.userCardPda ? (
+                        <MetadataListItem label="Ваш UserCard">
+                          <AddressValue address={snapshot.userCardPda} label="UserCard PDA" />
+                        </MetadataListItem>
+                      ) : null}
+                    </MetadataList>
+                    </div>
+                  ) : (
+                    <div id="panel-pda" role="tabpanel" className="pda-tree">
+                      <div className="pda-node pda-node--root">
+                        <div className="pda-node-head">
+                          <span className="pda-node-title">VaultState PDA</span>
+                          <span className="pda-seed">[&quot;vault&quot;, mint_a]</span>
+                        </div>
+                        <span className="pda-node-desc">
+                          Владелец — программа Anchor. Хранит admin, total_tokens, total_shares, текущую позицию и quote_balance. Не имеет приватного ключа.
+                        </span>
+                      </div>
+
+                      <div className="pda-children">
+                        <div className="pda-node">
+                          <div className="pda-node-head">
+                            <span className="pda-node-title">vault_token_account</span>
+                            <span className="pda-seed">[&quot;vault_tokens&quot;, mint_a]</span>
+                          </div>
+                          <span className="pda-node-desc">
+                            Хранит все депозиты Token A. Переводы подписывает только VaultState PDA.
+                          </span>
+                        </div>
+
+                        <div className="pda-node">
+                          <div className="pda-node-head">
+                            <span className="pda-node-title">quote ATA (Token B)</span>
+                            <span className="pda-seed">ATA(VaultState, mint_b)</span>
+                          </div>
+                          <span className="pda-node-desc">
+                            Временный счёт для котируемого токена B при работе со стратегией Raydium.
+                          </span>
+                        </div>
+
+                        <div className="pda-node">
+                          <div className="pda-node-head">
+                            <span className="pda-node-title">share_mint</span>
+                            <span className="pda-seed">[&quot;share_mint&quot;, mint_a]</span>
+                          </div>
+                          <span className="pda-node-desc">
+                            SPL Mint долей вкладчиков (mint authority = VaultState).
+                          </span>
+                        </div>
+
+                        <div className="pda-node">
+                          <div className="pda-node-head">
+                            <span className="pda-node-title">UserCard PDA</span>
+                            <span className="pda-seed">[&quot;user_card&quot;, vault, user]</span>
+                          </div>
+                          <span className="pda-node-desc">
+                            Персональный учёт депозитов и долей каждого пользователя.
+                          </span>
+                        </div>
+
+                        <div className="pda-node">
+                          <div className="pda-node-head">
+                            <span className="pda-node-title">Raydium CLMM NFT</span>
+                            <span className="pda-seed">Token-2022 · CPI</span>
+                          </div>
+                          <span className="pda-node-desc">
+                            NFT активной позиции в пуле принадлежит VaultState PDA; комиссии и возврат ликвидности поступают обратно в хранилище.
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="invariants-strip">
+                        <Badge variant="neutral" label="has_one = admin" />
+                        <Badge variant="neutral" label="Genesis Devnet check" />
+                        <Badge variant="neutral" label="Slippage 1%" />
+                      </div>
+                    </div>
+                  )}
+                </VStack>
+              </Card>
+            </aside>
+          </div>
+
+          <footer className="vault-footer">
+            <span>Solana Devnet · Только тестовые токены · Подпись транзакций происходит в кошельке</span>
+            <span className="mono">Program {shortAddress(ADDRESSES.program, 6, 4)}</span>
+          </footer>
+        </div>
+      </AppShell>
+    </Theme>
+  );
+}
+
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  createRoot(rootEl).render(<App />);
+}

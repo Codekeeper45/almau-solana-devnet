@@ -1,6 +1,6 @@
 # Liquidity Vault: неделя 14
 
-Веб-интерфейс для существующей программы в Solana Devnet. Пользователь подключает Phantom или Solflare, видит баланс токена A и долей, вносит токены и выводит их. Кошелёк администратора также видит обмен, открытие позиции Raydium CLMM, сбор комиссий и закрытие. Каждая отправленная транзакция получает ссылку на Explorer. Ключи остаются в кошельке. Интерфейс не поддерживает mainnet.
+Веб-интерфейс на React 19 и дизайн-системе Astryx (`@astryxdesign/core`) для существующей программы в Solana Devnet. Пользователь подключает Phantom или Solflare, видит баланс токена A, доли, курс одной доли, цену пула Raydium CLMM и ончейн-историю своей карточки `UserCard` (`getSignaturesForAddress`), вносит токены и выводит их. Данные `VaultState` обновляются автоматически через подписку `onAccountChange`. Кошелёк администратора также видит обмен, предпросмотр диапазона тиков, открытие позиции Raydium CLMM, сбор комиссий и закрытие. Каждая отправленная транзакция получает ссылку на Explorer. Ключи остаются в кошельке. Интерфейс не поддерживает mainnet.
 
 ## Запуск
 
@@ -8,7 +8,7 @@
 
 ```sh
 npm ci
-npx --yes esbuild@0.28.2 capstone/app.mjs --bundle --minify --platform=browser --format=esm --outfile=capstone/app.js
+npm run build:capstone
 python3 -m http.server 18843 --bind 127.0.0.1 --directory capstone
 ```
 

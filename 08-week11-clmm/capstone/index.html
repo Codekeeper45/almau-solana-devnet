@@ -1,1 +1,39 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Liquidity Vault · Devnet</title><style>body{font:16px system-ui;background:#111827;color:#f1f5f9;max-width:850px;margin:2rem auto;padding:0 1rem}section{background:#202a3c;padding:1rem;margin:1rem 0;border-radius:12px}button,input,select{font:inherit;margin:.25rem;padding:.45rem}button{cursor:pointer}button:disabled{cursor:not-allowed}output{display:block;overflow-wrap:anywhere}a{color:#a5dbff}label{display:inline-block}small{color:#cbd5e1}</style><h1>Liquidity Vault</h1><p>Solana Devnet. Только тестовые токены.</p><button id="connect">Подключить Phantom / Solflare</button><button id="refresh">Обновить</button><p id="wallet">Кошелёк не подключён</p><section><h2>Балансы</h2><output id="balances">Загрузка…</output><p id="state"></p></section><section><h2>Вклад и вывод</h2><label>Количество <input id="amount" value="1" inputmode="decimal"></label><button data-action="deposit">Внести</button><button data-action="withdraw">Вывести доли</button><small>Вносите токен A, выводите по количеству долей. Пока стратегия активна или в vault есть B, ввод и вывод заблокированы.</small></section><section id="admin" hidden><h2>Управление Raydium</h2><label>Направление <select id="direction"><option value="ab">A → B</option><option value="ba">B → A</option></select></label><label>Количество <input id="swapAmount" value="1" inputmode="decimal"></label><button data-action="swap">Обменять</button><p>Открытие позиции: диапазон вокруг текущего тика, размер и лимит берутся из полей ниже.</p><label>Полуширина (тиков) <input id="width" type="number" value="600" min="60" step="60"></label><label>Ликвидность (raw) <input id="liquidity" value="250000000" inputmode="numeric"></label><label>Макс. на токен <input id="cap" value="25" inputmode="decimal"></label><div><button data-action="open">Открыть позицию</button><button data-action="fees">Собрать комиссии</button><button data-action="close">Закрыть позицию</button></div><label>Лимит цены закрытия рассчитан с допуском 1%.</label></section><section><h2>Транзакция</h2><output id="status" aria-live="polite">Выберите действие</output></section><script type="module" src="./app.js"></script></html>
+<!doctype html>
+<html lang="ru" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta
+      name="description"
+      content="Liquidity Vault на Solana Devnet — хранилище ликвидности с интеграцией Raydium CLMM через CPI."
+    />
+    <title>Liquidity Vault · Solana Devnet</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111315'/%3E%3Cpath d='M8 11.5L16 7l8 4.5v9L16 25l-8-4.5v-9z' fill='none' stroke='%2334d399' stroke-width='2.2' stroke-linejoin='round'/%3E%3Cpath d='M12 16.5L16 14l4 2.5-4 2.5-4-2.5z' fill='%2334d399'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('vault-theme-mode');
+          var mode =
+            saved === 'light' || saved === 'dark'
+              ? saved
+              : window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          document.documentElement.dataset.theme = mode;
+        } catch (e) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
+    <link rel="stylesheet" href="./app.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
