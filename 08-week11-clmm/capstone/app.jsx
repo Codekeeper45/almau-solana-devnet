@@ -583,7 +583,7 @@ function App() {
   const [cardHistoryLoading, setCardHistoryLoading] = useState(false);
   const [statusState, setStatusState] = useState({
     tone: 'neutral',
-    text: 'Выберите действие',
+    text: 'Ожидание операции — нажмите любую кнопку слева («Внести», «Вывести» или в панели Raydium).',
     signature: null,
   });
   const [txHistory, setTxHistory] = useState([]);
@@ -1495,6 +1495,30 @@ function App() {
                   ) : null}
 
                   <div className={`status-box status-box--${statusState.tone}`}>
+                    <div className="status-box-label">
+                      <StatusDot
+                        variant={
+                          statusState.tone === 'success'
+                            ? 'success'
+                            : statusState.tone === 'error'
+                              ? 'error'
+                              : statusState.tone === 'pending'
+                                ? 'accent'
+                                : 'neutral'
+                        }
+                        label="Статус транзакции"
+                        isPulsing={statusState.tone === 'pending'}
+                      />
+                      <span>
+                        {statusState.tone === 'success'
+                          ? 'Подтверждено в Devnet'
+                          : statusState.tone === 'error'
+                            ? 'Ошибка операции'
+                            : statusState.tone === 'pending'
+                              ? 'Выполняется'
+                              : 'Статус операций'}
+                      </span>
+                    </div>
                     <output id="status" className="status-output" aria-live="polite">
                       <span>{statusState.text}</span>
                       {statusState.signature ? (

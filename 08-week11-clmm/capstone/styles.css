@@ -602,13 +602,22 @@ aside.workspace-col {
 
 /* Status & Transaction Log */
 .status-box {
-  padding: 0.85rem 0.95rem;
+  padding: 0.8rem 0.95rem;
   border-radius: var(--radius-element, 0.625rem);
-  background: var(--vault-surface-subtle);
-  border: 1px solid var(--vault-border-subtle);
+  background: var(--vault-surface-inset);
+  border: 1px dashed var(--vault-border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
+  gap: 0.4rem;
+}
+
+.status-box-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 .status-box--neutral {
@@ -616,15 +625,18 @@ aside.workspace-col {
 }
 
 .status-box--pending {
+  border-style: solid;
   border-color: var(--color-border-info);
 }
 
 .status-box--success {
+  border-style: solid;
   border-color: var(--vault-emerald-border);
   background: var(--vault-emerald-soft);
 }
 
 .status-box--error {
+  border-style: solid;
   border-color: var(--vault-crimson-border);
   background: var(--vault-crimson-soft);
 }
