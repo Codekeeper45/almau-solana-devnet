@@ -163,11 +163,17 @@ export function detectWalletProvider() {
   return window.phantom?.solana || window.solflare || (window.solana?.signTransaction ? window.solana : null);
 }
 
-export async function assertDevnetNetwork() {
+let verifiedGenesisHash = null;
+
+export async function assertDevnetNetwork(force = false) {
+  if (!force && verifiedGenesisHash === DEVNET_GENESIS) {
+    return verifiedGenesisHash;
+  }
   const hash = await conn.getGenesisHash();
   if (hash !== DEVNET_GENESIS) {
     throw new Error('RPC не Solana Devnet');
   }
+  verifiedGenesisHash = hash;
   return hash;
 }
 
@@ -365,10 +371,11 @@ function strategyInstruction(name, user, rx, ...body) {
   );
 }
 
-async function sendVersionedTx(wallet, ixs, signers, onSubmitted) {
+async function sendVersionedTx(wallet, ixs, signers, onSubmitted, onStage) {
   const payer = getWalletAddress(wallet);
   if (!payer) throw new Error('Сначала подключите кошелёк');
 
+  onStage?.('Получение blockhash Solana Devnet…');
   const block = await conn.getLatestBlockhash();
   const tx = new VersionedTransaction(
     new TransactionMessage({
@@ -379,6 +386,7 @@ async function sendVersionedTx(wallet, ixs, signers, onSubmitted) {
   );
 
   // Sign with wallet first so extensions like Phantom/Solflare do not strip partial signatures.
+  onStage?.('Подтвердите транзакцию в окне Phantom…');
   const signed = await wallet.signTransaction(tx);
   if (signers.length) {
     signed.sign(signers);
@@ -387,6 +395,7 @@ async function sendVersionedTx(wallet, ixs, signers, onSubmitted) {
     throw new Error('Кошелёк сменился');
   }
 
+  onStage?.('Отправка транзакции в Devnet…');
   const sig = await conn.sendRawTransaction(signed.serialize(), { maxRetries: 3 });
   onSubmitted?.(sig);
 
@@ -397,7 +406,7 @@ async function sendVersionedTx(wallet, ixs, signers, onSubmitted) {
   return sig;
 }
 
-export async function executeUserAction({ wallet, action, amountText, vault, onSubmitted }) {
+export async function executeUserAction({ wallet, action, amountText, vault, onSubmitted, onStage }) {
   const user = getWalletAddress(wallet);
   if (!user) throw new Error('Сначала подключите кошелёк');
 
@@ -452,7 +461,7 @@ export async function executeUserAction({ wallet, action, amountText, vault, onS
     ),
   );
 
-  return sendVersionedTx(wallet, ixs, [], onSubmitted);
+  return sendVersionedTx(wallet, ixs, [], onSubmitted, onStage);
 }
 
 export async function executeAdminAction({
@@ -465,6 +474,7 @@ export async function executeAdminAction({
   liquidityText,
   capText,
   onSubmitted,
+  onStage,
 }) {
   const user = getWalletAddress(wallet);
   if (!user) throw new Error('Сначала подключите кошелёк');
@@ -522,6 +532,7 @@ export async function executeAdminAction({
       [await strategyInstruction('swap', user, rx, u(n, 8), u(min, 8), Buffer.from([+forward]))],
       [],
       onSubmitted,
+      onStage,
     );
   }
 
@@ -606,6 +617,7 @@ export async function executeAdminAction({
       ],
       [nft],
       onSubmitted,
+      onStage,
     );
   }
 
@@ -662,6 +674,7 @@ export async function executeAdminAction({
       [await strategyInstruction('collect_fees', user, rx)],
       [],
       onSubmitted,
+      onStage,
     );
   }
 
@@ -681,5 +694,6 @@ export async function executeAdminAction({
     ],
     [],
     onSubmitted,
+    onStage,
   );
 }

@@ -30,6 +30,7 @@ import {
   ArrowLeftRight,
   ArrowUpFromLine,
   Check,
+  CircleHelp,
   Coins,
   Copy,
   ExternalLink,
@@ -39,6 +40,7 @@ import {
   ShieldCheck,
   Sun,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -307,6 +309,241 @@ function formatDisplayAmount(n) {
   return `${grouped}.${decPart}`;
 }
 
+function GuideDialog({ dialogRef, sharePriceText, vaultAText, totalSharesText, onClose }) {
+  const [guideTab, setGuideTab] = useState('overview');
+
+  const handleBackdropClick = (e) => {
+    if (e.target === dialogRef.current) {
+      onClose();
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialogRef}
+      className="guide-dialog"
+      aria-labelledby="guide-dialog-title"
+      onClick={handleBackdropClick}
+    >
+      <div className="guide-dialog-surface">
+        <div className="guide-dialog-header">
+          <div className="card-title-block">
+            <Heading level={2} id="guide-dialog-title">
+              Справочник Liquidity Vault
+            </Heading>
+            <Text type="supporting" color="secondary">
+              Принцип работы хранилища, назначение каждой кнопки и ответы по архитектуре Solana.
+            </Text>
+          </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            isIconOnly
+            label="Закрыть справочник"
+            icon={<X size={16} />}
+            onClick={onClose}
+          />
+        </div>
+
+        <TabList
+          role="tablist"
+          value={guideTab}
+          onChange={setGuideTab}
+          size="sm"
+          layout="fill"
+          hasDivider
+        >
+          <Tab value="overview" label="Суть и цикл" panelId="guide-panel-overview" />
+          <Tab value="buttons" label="Все кнопки" panelId="guide-panel-buttons" />
+          <Tab value="faq" label="Архитектура и FAQ" panelId="guide-panel-faq" />
+        </TabList>
+
+        <div className="guide-dialog-body">
+          {guideTab === 'overview' ? (
+            <div id="guide-panel-overview" role="tabpanel" className="guide-section">
+              <div className="guide-callout">
+                <Text type="label" size="sm">
+                  Главная идея простыми словами
+                </Text>
+                <Text type="supporting" color="secondary">
+                  Liquidity Vault — общий смарт-контрактный «котёл» для токена A. Пользователи вносят токен A и получают share-токены (свою долю). Администратор направляет средства в концентрированный пул Raydium CLMM для заработка торговых комиссий (0,25%). Комиссии увеличивают баланс котла, курс 1 доли растёт (сейчас{' '}
+                  <span className="mono">{sharePriceText} A</span> при балансе{' '}
+                  <span className="mono">{vaultAText} A</span> и{' '}
+                  <span className="mono">{totalSharesText}</span> долей), и при выводе пользователь получает больше A.
+                </Text>
+              </div>
+
+              <Text type="label" size="sm">
+                Полный рабочий цикл шаг за шагом
+              </Text>
+              <ol className="guide-steps">
+                <li>
+                  <strong>Подключение кошелька.</strong> Подключается Phantom/Solflare в режиме <em>Solana Devnet</em>. Если подключён адрес администратора из <Code size="inherit">VaultState</Code>, автоматически открывается панель Raydium CLMM.
+                </li>
+                <li>
+                  <strong>Депозит токена A (например, 1 A).</strong> Контракт переводит A на PDA-счёт хранилища, при первом вкладе создаёт <Code size="inherit">UserCard</Code> и выпускает пользователю <Code size="inherit">shares</Code> по формуле <Code size="inherit">amount × total_shares / total_tokens</Code>.
+                </li>
+                <li>
+                  <strong>Обмен A → B (например, 5 A).</strong> Чтобы открыть позицию в пуле Raydium, нужны оба токена. Админ запускает <Code size="inherit">swap</Code> через CPI с защитой от проскальзывания 1%. Пока в хранилище есть B, ввод и вывод для вкладчиков блокируются.
+                </li>
+                <li>
+                  <strong>Открытие CLMM-позиции (например, ±600 тиков, ликвидность 50M, лимит 25).</strong> Хранилище вносит A и B в выбранный ценовой диапазон вокруг текущего тика. NFT позиции (Token-2022) принадлежит <Code size="inherit">VaultState PDA</Code>.
+                </li>
+                <li>
+                  <strong>Сбор комиссий.</strong> Инструкция <Code size="inherit">collect_fees</Code> вызывает Raydium с нулевым уменьшением ликвидности и забирает накопленные торговые комиссии в хранилище.
+                </li>
+                <li>
+                  <strong>Закрытие позиции и возврат B → A.</strong> «Закрыть позицию» одной транзакцией выполняет <Code size="inherit">remove_liquidity</Code> + <Code size="inherit">close_position</Code>. Затем кнопкой «Весь остаток B» весь B меняется обратно в A — после этого ввод и вывод снова открыты.
+                </li>
+                <li>
+                  <strong>Вывод долей (например, 0.5 shares).</strong> Контракт сжигает доли пользователя (подпись пользователя) и переводит A из PDA хранилища (подпись программы через CPI).
+                </li>
+              </ol>
+            </div>
+          ) : null}
+
+          {guideTab === 'buttons' ? (
+            <div id="guide-panel-buttons" role="tabpanel" className="guide-section">
+              <div className="guide-list">
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Подключить Phantom / Solflare</Text>
+                    <Badge variant="neutral" label="Кошелёк" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Подключает браузерный кошелёк без передачи ключей сайту, загружает балансы A/shares, историю UserCard и проверяет права администратора.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Внести (Deposit)</Text>
+                    <Badge variant="green" label="Пользователь" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Переводит указанное количество токена A с вашего кошелька в PDA хранилища и выпускает share-токены по текущему курсу. При первом вкладе автоматически создаёт UserCard и ATA.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Вывести доли (Withdraw)</Text>
+                    <Badge variant="green" label="Пользователь" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Сжигает указанное количество ваших share-токенов (подписываете вы) и возвращает пропорциональную сумму токена A из PDA хранилища (подписывает программа через CPI).
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Обменять (Swap CPI)</Text>
+                    <Badge variant="teal" label="Администратор" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Меняет A → B или B → A из счетов Vault через фиксированный пул Raydium CLMM. Raydium SDK рассчитывает min_out с допуском 1% — при худшей цене транзакция откатывается. Зелёная кнопка «Весь остаток B» заполняет точный остаток B для возврата в A.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Открыть позицию (Open Position)</Text>
+                    <Badge variant="teal" label="Администратор" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Создаёт позицию концентрированной ликвидности вокруг текущего тика пула: [center − полуширина, center + полуширина] (шаг 60 тиков). NFT позиции оформляется на VaultState PDA; «Макс. на токен» ограничивает расход A и B.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Собрать комиссии (Collect Fees)</Text>
+                    <Badge variant="teal" label="Администратор" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    Выводит накопленные комиссии из открытой позиции на счета Vault без её закрытия (decrease_liquidity с параметром liquidity = 0). Если в моменте в пуле не было чужих свопов, на вкладке «Эталон» есть подтверждённый сбор комиссий.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Закрыть позицию (Close Position)</Text>
+                    <Badge variant="red" label="Администратор" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    В одной транзакции выводит всю ликвидность (с защитой 1% slippage) и закрывает NFT/аккаунт позиции. После этого обменяйте остаток B обратно в A, чтобы разблокировать ввод и вывод.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <div className="guide-item-head">
+                    <Text type="label" size="sm">Вкладки «UserCard» / «Эталон» / «Схема PDA»</Text>
+                    <Badge variant="neutral" label="Ончейн-проверка" />
+                  </div>
+                  <Text type="supporting" color="secondary">
+                    «UserCard» загружает историю подписей вашей карточки из Devnet (getSignaturesForAddress), «Эталон» открывает 7 подтверждённых транзакций в Explorer, «Схема PDA» показывает дерево владения аккаунтами.
+                  </Text>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {guideTab === 'faq' ? (
+            <div id="guide-panel-faq" role="tabpanel" className="guide-section">
+              <div className="guide-list">
+                <div className="guide-item">
+                  <Text type="label" size="sm">
+                    Почему долей выдаётся меньше, чем внесено токенов A?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    Если хранилище уже заработало комиссии, на одну долю приходится больше 1 токена A (сейчас {sharePriceText} A). Новый вкладчик покупает доли по актуальному курсу, поэтому не забирает доход тех, кто внёс средства раньше.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <Text type="label" size="sm">
+                    Кто владеет средствами и почему админ не может их украсть?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    Все токены A, B и NFT позиции принадлежат PDA-аккаунту VaultState ([&quot;vault&quot;, mint_a]). У PDA нет приватного ключа — распоряжаться им может только код программы Anchor. Администратор может вызывать лишь операции стратегии в одном фиксированном пуле Raydium, а вывести средства на свой адрес не позволяет контракт.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <Text type="label" size="sm">
+                    Зачем при обмене и закрытии задаётся минимум (1% slippage)?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    Пока транзакция подтверждается в сети, цена в пуле может сдвинуться. Параметр min_amount_out защищает хранилище: если пул отдаёт меньше заданного минимума, вся транзакция атомарно откатывается.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <Text type="label" size="sm">
+                    Как здесь работает CPI (Cross-Program Invocation)?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    Смарт-контракт сам не переписывает балансы SPL-токенов — он вызывает системный Token Program через CPI. При выводе burn долей подписывает пользователь, а transfer токенов A из vault подписывает программа от имени PDA (CpiContext::new_with_signer). В стратегии контракт через CPI вызывает программу Raydium CLMM.
+                  </Text>
+                </div>
+
+                <div className="guide-item">
+                  <Text type="label" size="sm">
+                    Почему депозит и вывод блокируются, пока активна позиция или есть токен B?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    Пока часть активов находится в позиции CLMM или в токене B, нельзя точно оценить общую стоимость котла в одном токене A без оракула. Блокировка в контракте гарантирует честный расчёт долей; перед выводом админ закрывает позицию и возвращает B в A.
+                  </Text>
+                </div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 function getInitialThemeMode() {
   try {
     const saved = localStorage.getItem('vault-theme-mode');
@@ -320,6 +557,7 @@ function getInitialThemeMode() {
 function App() {
   const walletRef = useRef(null);
   const busyRef = useRef(false);
+  const guideDialogRef = useRef(null);
 
   const [themeMode, setThemeMode] = useState(getInitialThemeMode);
   const [snapshot, setSnapshot] = useState(null);
@@ -372,9 +610,12 @@ function App() {
     setSnapshot(next);
     if (next.userCardPda) {
       setCardHistoryLoading(true);
-      fetchUserCardHistory(next.userCardPda, 8)
-        .then((items) => setCardHistory(items))
-        .finally(() => setCardHistoryLoading(false));
+      // Slight delay avoids bursting public Devnet RPC right after getMultipleAccountsInfo
+      setTimeout(() => {
+        fetchUserCardHistory(next.userCardPda, 8)
+          .then((items) => setCardHistory(items))
+          .finally(() => setCardHistoryLoading(false));
+      }, 300);
     } else {
       setCardHistory([]);
     }
@@ -488,6 +729,7 @@ function App() {
         const vault = await fetchVaultState();
         setStatus('pending', 'Подготовка транзакции', null);
 
+        const onStage = (msg) => setStatus('pending', msg, null);
         let sig;
         if (actionName === 'deposit' || actionName === 'withdraw') {
           sig = await executeUserAction({
@@ -496,6 +738,7 @@ function App() {
             amountText: amountInput,
             vault,
             onSubmitted: trackSig,
+            onStage,
           });
         } else {
           sig = await executeAdminAction({
@@ -508,6 +751,7 @@ function App() {
             liquidityText: liquidityInput,
             capText: capInput,
             onSubmitted: trackSig,
+            onStage,
           });
         }
 
@@ -661,6 +905,17 @@ function App() {
                   isLoading={activeAction === 'refresh'}
                   icon={<RefreshCw size={15} />}
                   onClick={handleRefresh}
+                />
+
+                <Button
+                  id="guide-open"
+                  variant="ghost"
+                  size="sm"
+                  isIconOnly
+                  label="Справочник по протоколу"
+                  tooltip="Справочник и описание кнопок"
+                  icon={<CircleHelp size={16} />}
+                  onClick={() => guideDialogRef.current?.showModal()}
                 />
 
                 <Button
@@ -1543,6 +1798,13 @@ function App() {
             <span className="mono">Program {shortAddress(ADDRESSES.program, 6, 4)}</span>
           </footer>
         </div>
+        <GuideDialog
+          dialogRef={guideDialogRef}
+          sharePriceText={sharePriceRaw != null ? formatDisplayAmount(sharePriceRaw) : '1.000000'}
+          vaultAText={snapshot ? formatDisplayAmount(snapshot.vaultBalanceA) : '—'}
+          totalSharesText={vault ? formatDisplayAmount(vault.shares) : '—'}
+          onClose={() => guideDialogRef.current?.close()}
+        />
       </AppShell>
     </Theme>
   );
