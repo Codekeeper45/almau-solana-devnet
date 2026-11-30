@@ -7,8 +7,7 @@ declare_id!("EbojNUfh9Jk6dyZaaQAJWofbdnkvdxfQbeAPq6iWoHAu");
 pub mod simple_vault {
     use super::*;
 
-    /// Создать vault для конкретного SPL-токена.
-    /// Создаёт: VaultState PDA, vault_token_account PDA, share_mint PDA.
+    /// Создаёт хранилище под конкретный SPL-токен: состояние, счёт токенов и mint долей.
     pub fn initialize_vault(ctx: Context<InitializeVault>) -> Result<()> {
         let vault = &mut ctx.accounts.vault_state;
         vault.admin = ctx.accounts.admin.key();
@@ -18,46 +17,32 @@ pub mod simple_vault {
         vault.total_tokens = 0;
         vault.total_shares = 0;
         vault.bump = ctx.bumps.vault_state;
-
-        msg!("Vault initialized for mint: {}", vault.token_mint);
         Ok(())
     }
 
-    /// Создать личную «карточку» пользователя в vault.
-    /// У каждого пользователя ровно одна карточка (PDA от vault + user).
+    /// Заводит личную карточку участника. Одна карточка на пару хранилище + кошелёк.
     pub fn create_user_card(ctx: Context<CreateUserCard>) -> Result<()> {
         let card = &mut ctx.accounts.user_card;
         card.vault = ctx.accounts.vault_state.key();
         card.owner = ctx.accounts.user.key();
+        card.deposited = 0;
+        card.shares = 0;
         card.bump = ctx.bumps.user_card;
-
-        msg!("User card created for: {}", card.owner);
         Ok(())
     }
 
-    /// Пользователь вносит `amount` токенов → получает share-токены.
-    ///
-    /// Формула:
-    ///   Первый депозит:       shares = amount  (1:1)
-    ///   Последующие депозиты: shares = amount * total_shares / total_tokens
+    /// Вносит токены и выпускает доли по текущему курсу хранилища.
     pub fn deposit(ctx: Context<Deposit>, amount: u64) -> Result<()> {
         require!(amount > 0, VaultError::ZeroAmount);
 
         let vault = &ctx.accounts.vault_state;
+        let shares = shares_for_deposit(
+            amount,
+            vault.total_tokens,
+            vault.total_shares,
+        )?;
 
-        // Сколько shares получит пользователь
-        let shares = if vault.total_shares == 0 || vault.total_tokens == 0 {
-            amount // первый депозит: 1 share = 1 token
-        } else {
-            (amount as u128)
-                .checked_mul(vault.total_shares as u128)
-                .and_then(|v| v.checked_div(vault.total_tokens as u128))
-                .and_then(|v| u64::try_from(v).ok())
-                .ok_or(VaultError::MathOverflow)?
-        };
-        require!(shares > 0, VaultError::SharesTooSmall);
-
-        // 1. Переводим токены: пользователь → vault
+        // Сначала токены приходят в хранилище, потом выпускаем доли.
         token::transfer(
             CpiContext::new(
                 ctx.accounts.token_program.to_account_info(),
@@ -70,15 +55,9 @@ pub mod simple_vault {
             amount,
         )?;
 
-        // 2. Печатаем shares пользователю (подписывает vault PDA)
-        let token_mint_key = ctx.accounts.vault_state.token_mint;
-        let seeds = &[
-            b"vault".as_ref(),
-            token_mint_key.as_ref(),
-            &[ctx.accounts.vault_state.bump],
-        ];
-        let signer = &[&seeds[..]];
-
+        let mint_key = ctx.accounts.vault_state.token_mint;
+        let vault_bump = ctx.accounts.vault_state.bump;
+        let vault_seeds: &[&[u8]] = &[b"vault", mint_key.as_ref(), &[vault_bump]];
         token::mint_to(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
@@ -87,45 +66,65 @@ pub mod simple_vault {
                     to: ctx.accounts.user_share_account.to_account_info(),
                     authority: ctx.accounts.vault_state.to_account_info(),
                 },
-                signer,
+                &[vault_seeds],
             ),
             shares,
         )?;
 
-        // 3. Обновляем vault и карточку пользователя
         let vault = &mut ctx.accounts.vault_state;
-        vault.total_tokens = vault.total_tokens.checked_add(amount).ok_or(VaultError::MathOverflow)?;
-        vault.total_shares = vault.total_shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
+        vault.total_tokens = vault
+            .total_tokens
+            .checked_add(amount)
+            .ok_or(VaultError::MathOverflow)?;
+        vault.total_shares = vault
+            .total_shares
+            .checked_add(shares)
+            .ok_or(VaultError::MathOverflow)?;
 
         let card = &mut ctx.accounts.user_card;
-        card.deposited = card.deposited.checked_add(amount).ok_or(VaultError::MathOverflow)?;
-        card.shares = card.shares.checked_add(shares).ok_or(VaultError::MathOverflow)?;
+        card.deposited = card
+            .deposited
+            .checked_add(amount)
+            .ok_or(VaultError::MathOverflow)?;
+        card.shares = card
+            .shares
+            .checked_add(shares)
+            .ok_or(VaultError::MathOverflow)?;
 
-        msg!(
-            "Deposit: {} tokens -> {} shares (total_tokens={}, total_shares={})",
-            amount, shares, vault.total_tokens, vault.total_shares
-        );
+        emit!(DepositEvent {
+            vault: vault.key(),
+            owner: ctx.accounts.user.key(),
+            tokens_in: amount,
+            shares_out: shares,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+        });
         Ok(())
     }
 
-    /// Пользователь возвращает `shares_amount` share-токенов → забирает свои токены.
-    ///
-    /// Формула: tokens = shares * total_tokens / total_shares
+    /// Сжигает доли участника и возвращает ему токены по текущему курсу.
     pub fn withdraw(ctx: Context<Withdraw>, shares_amount: u64) -> Result<()> {
-        require!(shares_amount > 0, VaultError::ZeroAmount);
+        require!(shares_amount > 0, VaultError::ZeroShares);
+        require_keys_eq!(
+            ctx.accounts.user_card.owner,
+            ctx.accounts.user.key(),
+            VaultError::WrongCardOwner
+        );
 
         let vault = &ctx.accounts.vault_state;
-        require!(vault.total_shares > 0, VaultError::VaultEmpty);
+        require!(vault.total_shares > 0, VaultError::VaultIsEmpty);
 
-        // Сколько токенов положено за эти shares
-        let tokens_out = (shares_amount as u128)
-            .checked_mul(vault.total_tokens as u128)
-            .and_then(|v| v.checked_div(vault.total_shares as u128))
-            .and_then(|v| u64::try_from(v).ok())
-            .ok_or(VaultError::MathOverflow)?;
-        require!(tokens_out > 0, VaultError::WithdrawTooSmall);
+        let tokens_out = tokens_for_shares(
+            shares_amount,
+            vault.total_tokens,
+            vault.total_shares,
+        )?;
+        require!(
+            ctx.accounts.vault_token_account.amount >= tokens_out,
+            VaultError::LiquidityTooLow
+        );
 
-        // 1. Сжигаем shares пользователя (подписывает сам пользователь)
+        // Доли сжигает сам участник, токены отправляет хранилище от имени своего PDA.
         token::burn(
             CpiContext::new(
                 ctx.accounts.token_program.to_account_info(),
@@ -138,15 +137,9 @@ pub mod simple_vault {
             shares_amount,
         )?;
 
-        // 2. Отправляем токены: vault → пользователь (подписывает vault PDA)
-        let token_mint_key = ctx.accounts.vault_state.token_mint;
-        let seeds = &[
-            b"vault".as_ref(),
-            token_mint_key.as_ref(),
-            &[ctx.accounts.vault_state.bump],
-        ];
-        let signer = &[&seeds[..]];
-
+        let mint_key = ctx.accounts.vault_state.token_mint;
+        let vault_bump = ctx.accounts.vault_state.bump;
+        let vault_seeds: &[&[u8]] = &[b"vault", mint_key.as_ref(), &[vault_bump]];
         token::transfer(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
@@ -155,36 +148,68 @@ pub mod simple_vault {
                     to: ctx.accounts.user_token_account.to_account_info(),
                     authority: ctx.accounts.vault_state.to_account_info(),
                 },
-                signer,
+                &[vault_seeds],
             ),
             tokens_out,
         )?;
 
-        // 3. Обновляем vault и карточку пользователя
         let vault = &mut ctx.accounts.vault_state;
-        vault.total_tokens = vault.total_tokens.checked_sub(tokens_out).ok_or(VaultError::MathOverflow)?;
-        vault.total_shares = vault.total_shares.checked_sub(shares_amount).ok_or(VaultError::MathOverflow)?;
+        vault.total_tokens = vault
+            .total_tokens
+            .checked_sub(tokens_out)
+            .ok_or(VaultError::MathOverflow)?;
+        vault.total_shares = vault
+            .total_shares
+            .checked_sub(shares_amount)
+            .ok_or(VaultError::MathOverflow)?;
 
-        // saturating: shares можно передать другому кошельку, тогда в карточке их может быть меньше
+        // Доли могут прийти другому кошельку переводом, поэтому остаток карточки не уходит в минус.
         let card = &mut ctx.accounts.user_card;
         card.deposited = card.deposited.saturating_sub(tokens_out);
         card.shares = card.shares.saturating_sub(shares_amount);
 
-        msg!(
-            "Withdraw: {} shares -> {} tokens (total_tokens={}, total_shares={})",
-            shares_amount, tokens_out, vault.total_tokens, vault.total_shares
-        );
+        emit!(WithdrawEvent {
+            vault: vault.key(),
+            owner: ctx.accounts.user.key(),
+            shares_in: shares_amount,
+            tokens_out,
+            total_tokens: vault.total_tokens,
+            total_shares: vault.total_shares,
+        });
         Ok(())
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Accounts
-// ─────────────────────────────────────────────────────────────────────────────
+/// Сколько долей выдаётся за внесённые токены. Первый депозит идёт один к одному.
+fn shares_for_deposit(amount: u64, total_tokens: u64, total_shares: u64) -> Result<u64> {
+    if total_tokens == 0 || total_shares == 0 {
+        return Ok(amount);
+    }
+
+    let numerator = (amount as u128)
+        .checked_mul(total_shares as u128)
+        .ok_or(VaultError::MathOverflow)?;
+    let shares = numerator
+        .checked_div(total_tokens as u128)
+        .ok_or(VaultError::MathOverflow)?;
+    require!(shares > 0, VaultError::DepositTooSmall);
+    u64::try_from(shares).map_err(|_| error!(VaultError::MathOverflow))
+}
+
+/// Сколько токенов причитается за доли. Округление идёт в пользу хранилища.
+fn tokens_for_shares(shares: u64, total_tokens: u64, total_shares: u64) -> Result<u64> {
+    let numerator = (shares as u128)
+        .checked_mul(total_tokens as u128)
+        .ok_or(VaultError::MathOverflow)?;
+    let tokens = numerator
+        .checked_div(total_shares as u128)
+        .ok_or(VaultError::MathOverflow)?;
+    require!(tokens > 0, VaultError::WithdrawTooSmall);
+    u64::try_from(tokens).map_err(|_| error!(VaultError::MathOverflow))
+}
 
 #[derive(Accounts)]
 pub struct InitializeVault<'info> {
-    /// VaultState PDA — seeds: ["vault", token_mint]
     #[account(
         init,
         payer = admin,
@@ -194,7 +219,6 @@ pub struct InitializeVault<'info> {
     )]
     pub vault_state: Account<'info, VaultState>,
 
-    /// Token account, принадлежащий vault PDA
     #[account(
         init,
         payer = admin,
@@ -205,7 +229,6 @@ pub struct InitializeVault<'info> {
     )]
     pub vault_token_account: Account<'info, TokenAccount>,
 
-    /// Mint для shares — выпускается vault PDA
     #[account(
         init,
         payer = admin,
@@ -216,7 +239,6 @@ pub struct InitializeVault<'info> {
     )]
     pub share_mint: Account<'info, Mint>,
 
-    /// SPL-токен, который принимает vault
     pub token_mint: Account<'info, Mint>,
 
     #[account(mut)]
@@ -235,7 +257,6 @@ pub struct CreateUserCard<'info> {
     )]
     pub vault_state: Account<'info, VaultState>,
 
-    /// UserCard PDA — seeds: ["user_card", vault_state, user]
     #[account(
         init,
         payer = user,
@@ -260,7 +281,6 @@ pub struct Deposit<'info> {
     )]
     pub vault_state: Account<'info, VaultState>,
 
-    /// Карточка пользователя — депозит возможен только после create_user_card
     #[account(
         mut,
         seeds = [b"user_card", vault_state.key().as_ref(), user.key().as_ref()],
@@ -268,7 +288,6 @@ pub struct Deposit<'info> {
     )]
     pub user_card: Account<'info, UserCard>,
 
-    /// Токен-аккаунт vault — принимает токены
     #[account(
         mut,
         seeds = [b"vault_tokens", vault_state.token_mint.as_ref()],
@@ -278,7 +297,6 @@ pub struct Deposit<'info> {
     )]
     pub vault_token_account: Account<'info, TokenAccount>,
 
-    /// Share mint — vault печатает shares
     #[account(
         mut,
         seeds = [b"share_mint", vault_state.token_mint.as_ref()],
@@ -287,7 +305,6 @@ pub struct Deposit<'info> {
     )]
     pub share_mint: Account<'info, Mint>,
 
-    /// Токен-аккаунт пользователя (откуда списываем токены)
     #[account(
         mut,
         token::mint = vault_state.token_mint,
@@ -295,7 +312,6 @@ pub struct Deposit<'info> {
     )]
     pub user_token_account: Account<'info, TokenAccount>,
 
-    /// Share-аккаунт пользователя (куда придут shares)
     #[account(
         mut,
         token::mint = share_mint,
@@ -318,7 +334,6 @@ pub struct Withdraw<'info> {
     )]
     pub vault_state: Account<'info, VaultState>,
 
-    /// Карточка пользователя — вывод возможен только с карточкой
     #[account(
         mut,
         seeds = [b"user_card", vault_state.key().as_ref(), user.key().as_ref()],
@@ -326,7 +341,6 @@ pub struct Withdraw<'info> {
     )]
     pub user_card: Account<'info, UserCard>,
 
-    /// Токен-аккаунт vault — отправляет токены пользователю
     #[account(
         mut,
         seeds = [b"vault_tokens", vault_state.token_mint.as_ref()],
@@ -336,7 +350,6 @@ pub struct Withdraw<'info> {
     )]
     pub vault_token_account: Account<'info, TokenAccount>,
 
-    /// Share mint — тут сжигаются shares
     #[account(
         mut,
         seeds = [b"share_mint", vault_state.token_mint.as_ref()],
@@ -345,7 +358,6 @@ pub struct Withdraw<'info> {
     )]
     pub share_mint: Account<'info, Mint>,
 
-    /// Токен-аккаунт пользователя (куда придут токены)
     #[account(
         mut,
         token::mint = vault_state.token_mint,
@@ -353,7 +365,6 @@ pub struct Withdraw<'info> {
     )]
     pub user_token_account: Account<'info, TokenAccount>,
 
-    /// Share-аккаунт пользователя (откуда сжигаем shares)
     #[account(
         mut,
         token::mint = share_mint,
@@ -367,55 +378,72 @@ pub struct Withdraw<'info> {
     pub token_program: Program<'info, Token>,
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// State
-// ─────────────────────────────────────────────────────────────────────────────
-
 #[account]
 #[derive(Default)]
 pub struct VaultState {
-    pub admin: Pubkey,               // 32
-    pub token_mint: Pubkey,          // 32 — SPL-токен vault'а
-    pub vault_token_account: Pubkey, // 32 — PDA для токенов
-    pub share_mint: Pubkey,          // 32 — mint для shares
-    pub total_tokens: u64,           // 8  — всего токенов в vault
-    pub total_shares: u64,           // 8  — всего выпущено shares
-    pub bump: u8,                    // 1
+    pub admin: Pubkey,
+    pub token_mint: Pubkey,
+    pub vault_token_account: Pubkey,
+    pub share_mint: Pubkey,
+    pub total_tokens: u64,
+    pub total_shares: u64,
+    pub bump: u8,
 }
 
 impl VaultState {
     pub const LEN: usize = 8 + 32 + 32 + 32 + 32 + 8 + 8 + 1;
 }
 
-/// Карточка пользователя в vault.
 #[account]
 #[derive(Default)]
 pub struct UserCard {
-    pub vault: Pubkey, // 32 — к какому vault относится
-    pub owner: Pubkey, // 32 — владелец карточки
-    pub deposited: u64, // 8 — сколько токенов внёс пользователь
-    pub shares: u64,    // 8 — сколько shares у пользователя
-    pub bump: u8,      // 1
+    pub vault: Pubkey,
+    pub owner: Pubkey,
+    pub deposited: u64,
+    pub shares: u64,
+    pub bump: u8,
 }
 
 impl UserCard {
     pub const LEN: usize = 8 + 32 + 32 + 8 + 8 + 1;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Errors
-// ─────────────────────────────────────────────────────────────────────────────
+#[event]
+pub struct DepositEvent {
+    pub vault: Pubkey,
+    pub owner: Pubkey,
+    pub tokens_in: u64,
+    pub shares_out: u64,
+    pub total_tokens: u64,
+    pub total_shares: u64,
+}
+
+#[event]
+pub struct WithdrawEvent {
+    pub vault: Pubkey,
+    pub owner: Pubkey,
+    pub shares_in: u64,
+    pub tokens_out: u64,
+    pub total_tokens: u64,
+    pub total_shares: u64,
+}
 
 #[error_code]
 pub enum VaultError {
-    #[msg("Amount must be greater than zero")]
+    #[msg("Сумма должна быть больше нуля")]
     ZeroAmount,
-    #[msg("Shares would be zero - deposit too small")]
-    SharesTooSmall,
-    #[msg("Vault is empty")]
-    VaultEmpty,
-    #[msg("Withdraw amount too small")]
+    #[msg("Долей за такую сумму не набирается, депозит слишком мал")]
+    DepositTooSmall,
+    #[msg("Хранилище пустое")]
+    VaultIsEmpty,
+    #[msg("Столько долей вернуть нельзя, набегает ноль токенов")]
     WithdrawTooSmall,
-    #[msg("Math overflow")]
+    #[msg("Сумма долей должна быть больше нуля")]
+    ZeroShares,
+    #[msg("В хранилище не хватает токенов на выплату")]
+    LiquidityTooLow,
+    #[msg("Карточка принадлежит другому кошельку")]
+    WrongCardOwner,
+    #[msg("Переполнение при вычислениях")]
     MathOverflow,
 }

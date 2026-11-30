@@ -1,16 +1,3 @@
-/**
- * Тесты для Simple Vault на devnet
- *
- * Сценарий:
- *   1. Admin создаёт vault (initialize_vault)
- *   2. Пользователи A и B создают свои карточки (create_user_card)
- *   3. Повторное создание карточки A падает
- *   4. A вносит 100 токенов → 100 shares, B вносит 50 → 50 shares
- *   5. Депозит без карточки и депозит 0 — ошибки
- *   6. A возвращает 50 shares → получает 50 токенов, B выводит всё
- *   7. Вывод 0, вывод больше своих shares и вывод без карточки — ошибки
- */
-
 import * as anchor from "@coral-xyz/anchor";
 import { Program } from "@coral-xyz/anchor";
 import { createMint, createAccount, mintTo, getAccount } from "@solana/spl-token";
@@ -24,18 +11,7 @@ import {
 import { assert } from "chai";
 import { SimpleVault } from "../target/types/simple_vault";
 
-// Переводим SOL от admin → pubkey (обходит rate limit devnet airdrop)
-async function fundFromAdmin(
-  provider: anchor.AnchorProvider,
-  admin: Keypair,
-  pubkey: PublicKey,
-  lamports = 0.05 * LAMPORTS_PER_SOL
-) {
-  const tx = new Transaction().add(
-    SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: pubkey, lamports })
-  );
-  await provider.sendAndConfirm(tx, [admin]);
-}
+const UNIT = 1_000_000;
 
 describe("simple_vault", () => {
   const provider = anchor.AnchorProvider.env();
@@ -43,234 +19,248 @@ describe("simple_vault", () => {
 
   const program = anchor.workspace.SimpleVault as Program<SimpleVault>;
   const admin = (provider.wallet as anchor.Wallet).payer;
-  const userA = Keypair.generate();
-  const userB = Keypair.generate();
+
+  const alice = Keypair.generate();
+  const bob = Keypair.generate();
+  const guest = Keypair.generate();
 
   let tokenMint: PublicKey;
-  let vaultStatePDA: PublicKey;
-  let vaultTokenAccountPDA: PublicKey;
-  let shareMintPDA: PublicKey;
+  let vault: PublicKey;
+  let vaultTokens: PublicKey;
+  let shareMint: PublicKey;
 
-  // Токен-аккаунты (токен vault) и share-аккаунты пользователей
-  const userC = Keypair.generate(); // без карточки
-  const tokenAcc: Record<string, PublicKey> = {};
-  const shareAcc: Record<string, PublicKey> = {};
-  const UNIT = 1_000_000; // decimals = 6
+  const tokenAccount: Record<string, PublicKey> = {};
+  const shareAccount: Record<string, PublicKey> = {};
+
+  const cardFor = (owner: PublicKey) =>
+    PublicKey.findProgramAddressSync(
+      [Buffer.from("user_card"), vault.toBuffer(), owner.toBuffer()],
+      program.programId
+    )[0];
+
+  const fund = async (target: PublicKey, lamports = 0.05 * LAMPORTS_PER_SOL) => {
+    const tx = new Transaction().add(
+      SystemProgram.transfer({ fromPubkey: admin.publicKey, toPubkey: target, lamports })
+    );
+    await provider.sendAndConfirm(tx, [admin]);
+  };
 
   const deposit = (user: Keypair, amount: number) =>
     program.methods
       .deposit(new anchor.BN(amount))
       .accounts({
-        vaultState: vaultStatePDA,
-        userCard: cardPda(user.publicKey),
-        vaultTokenAccount: vaultTokenAccountPDA,
-        shareMint: shareMintPDA,
-        userTokenAccount: tokenAcc[user.publicKey.toBase58()],
-        userShareAccount: shareAcc[user.publicKey.toBase58()],
+        vaultState: vault,
+        userCard: cardFor(user.publicKey),
+        vaultTokenAccount: vaultTokens,
+        shareMint,
+        userTokenAccount: tokenAccount[user.publicKey.toBase58()],
+        userShareAccount: shareAccount[user.publicKey.toBase58()],
         user: user.publicKey,
       } as any)
       .signers([user])
       .rpc();
 
-  const withdraw = (user: Keypair, sharesAmount: number) =>
+  const withdraw = (user: Keypair, shares: number) =>
     program.methods
-      .withdraw(new anchor.BN(sharesAmount))
+      .withdraw(new anchor.BN(shares))
       .accounts({
-        vaultState: vaultStatePDA,
-        userCard: cardPda(user.publicKey),
-        vaultTokenAccount: vaultTokenAccountPDA,
-        shareMint: shareMintPDA,
-        userTokenAccount: tokenAcc[user.publicKey.toBase58()],
-        userShareAccount: shareAcc[user.publicKey.toBase58()],
+        vaultState: vault,
+        userCard: cardFor(user.publicKey),
+        vaultTokenAccount: vaultTokens,
+        shareMint,
+        userTokenAccount: tokenAccount[user.publicKey.toBase58()],
+        userShareAccount: shareAccount[user.publicKey.toBase58()],
         user: user.publicKey,
       } as any)
       .signers([user])
       .rpc();
 
-  const mustFail = async (fn: () => Promise<string>, msg: string) => {
-    let failed = false;
+  const expectError = async (call: () => Promise<unknown>, code: string) => {
     try {
-      await fn();
-    } catch {
-      failed = true;
+      await call();
+    } catch (e: any) {
+      const got = e?.error?.errorCode?.code ?? e?.message ?? "";
+      assert.include(String(got), code, `ждали ошибку ${code}, получили ${got}`);
+      return;
     }
-    assert.isTrue(failed, msg);
+    assert.fail(`транзакция должна была упасть с ${code}`);
   };
 
-  const cardPda = (user: PublicKey) =>
-    PublicKey.findProgramAddressSync(
-      [Buffer.from("user_card"), vaultStatePDA.toBuffer(), user.toBuffer()],
-      program.programId
-    )[0];
+  const expectAnyError = async (call: () => Promise<unknown>) => {
+    try {
+      await call();
+    } catch {
+      return;
+    }
+    assert.fail("транзакция должна была упасть");
+  };
 
   before(async () => {
-    await fundFromAdmin(provider, admin, userA.publicKey);
-    await fundFromAdmin(provider, admin, userB.publicKey);
-    await fundFromAdmin(provider, admin, userC.publicKey);
+    await fund(alice.publicKey);
+    await fund(bob.publicKey);
+    await fund(guest.publicKey);
 
     tokenMint = await createMint(provider.connection, admin, admin.publicKey, null, 6);
-
-    [vaultStatePDA] = PublicKey.findProgramAddressSync(
+    [vault] = PublicKey.findProgramAddressSync(
       [Buffer.from("vault"), tokenMint.toBuffer()],
       program.programId
     );
-    [vaultTokenAccountPDA] = PublicKey.findProgramAddressSync(
+    [vaultTokens] = PublicKey.findProgramAddressSync(
       [Buffer.from("vault_tokens"), tokenMint.toBuffer()],
       program.programId
     );
-    [shareMintPDA] = PublicKey.findProgramAddressSync(
+    [shareMint] = PublicKey.findProgramAddressSync(
       [Buffer.from("share_mint"), tokenMint.toBuffer()],
       program.programId
     );
+
+    for (const user of [alice, bob, guest]) {
+      const key = user.publicKey.toBase58();
+      tokenAccount[key] = await createAccount(provider.connection, admin, tokenMint, user.publicKey);
+      shareAccount[key] = await createAccount(provider.connection, admin, shareMint, user.publicKey);
+      await mintTo(provider.connection, admin, tokenMint, tokenAccount[key], admin, 1000 * UNIT);
+    }
   });
 
-  it("initialize_vault: vault создан", async () => {
+  it("инициализирует хранилище с нулевыми счётчиками", async () => {
     await program.methods
       .initializeVault()
       .accounts({
-        vaultState: vaultStatePDA,
-        vaultTokenAccount: vaultTokenAccountPDA,
-        shareMint: shareMintPDA,
+        vaultState: vault,
+        vaultTokenAccount: vaultTokens,
+        shareMint,
         tokenMint,
         admin: admin.publicKey,
       } as any)
       .rpc();
 
-    const vault = await program.account.vaultState.fetch(vaultStatePDA);
-    assert.equal(vault.admin.toBase58(), admin.publicKey.toBase58());
-    assert.equal(vault.tokenMint.toBase58(), tokenMint.toBase58());
-    assert.equal(vault.shareMint.toBase58(), shareMintPDA.toBase58());
+    const state = await program.account.vaultState.fetch(vault);
+    assert.equal(state.admin.toBase58(), admin.publicKey.toBase58());
+    assert.equal(state.tokenMint.toBase58(), tokenMint.toBase58());
+    assert.equal(state.vaultTokenAccount.toBase58(), vaultTokens.toBase58());
+    assert.equal(state.shareMint.toBase58(), shareMint.toBase58());
+    assert.equal(state.totalTokens.toNumber(), 0);
+    assert.equal(state.totalShares.toNumber(), 0);
   });
 
-  it("create_user_card: у каждого пользователя своя карточка", async () => {
-    for (const user of [userA, userB]) {
-      const userCard = cardPda(user.publicKey);
+  it("не даёт создать второе хранилище для того же mint", async () => {
+    await expectAnyError(() =>
+      program.methods
+        .initializeVault()
+        .accounts({
+          vaultState: vault,
+          vaultTokenAccount: vaultTokens,
+          shareMint,
+          tokenMint,
+          admin: admin.publicKey,
+        } as any)
+        .rpc()
+    );
+  });
+
+  it("создаёт карточки Alice и Bob", async () => {
+    for (const user of [alice, bob]) {
       await program.methods
         .createUserCard()
-        .accounts({ vaultState: vaultStatePDA, userCard, user: user.publicKey } as any)
+        .accounts({ vaultState: vault, userCard: cardFor(user.publicKey), user: user.publicKey } as any)
         .signers([user])
         .rpc();
 
-      const card = await program.account.userCard.fetch(userCard);
+      const card = await program.account.userCard.fetch(cardFor(user.publicKey));
       assert.equal(card.owner.toBase58(), user.publicKey.toBase58());
-      assert.equal(card.vault.toBase58(), vaultStatePDA.toBase58());
+      assert.equal(card.vault.toBase58(), vault.toBase58());
+      assert.equal(card.deposited.toNumber(), 0);
+      assert.equal(card.shares.toNumber(), 0);
     }
-    assert.notEqual(cardPda(userA.publicKey).toBase58(), cardPda(userB.publicKey).toBase58());
+    assert.notEqual(cardFor(alice.publicKey).toBase58(), cardFor(bob.publicKey).toBase58());
   });
 
-  it("create_user_card: вторая карточка для того же пользователя — ошибка", async () => {
-    let failed = false;
-    try {
-      await program.methods
+  it("не даёт завести вторую карточку на тот же кошелёк", async () => {
+    await expectAnyError(() =>
+      program.methods
         .createUserCard()
-        .accounts({
-          vaultState: vaultStatePDA,
-          userCard: cardPda(userA.publicKey),
-          user: userA.publicKey,
-        } as any)
-        .signers([userA])
-        .rpc();
-    } catch {
-      failed = true;
-    }
-    assert.isTrue(failed, "повторная карточка должна быть отклонена");
+        .accounts({ vaultState: vault, userCard: cardFor(alice.publicKey), user: alice.publicKey } as any)
+        .signers([alice])
+        .rpc()
+    );
   });
 
-  it("deposit: A вносит 100 токенов → получает 100 shares", async () => {
-    // Токен-аккаунты пользователей и стартовые токены
-    for (const user of [userA, userB, userC]) {
-      const key = user.publicKey.toBase58();
-      tokenAcc[key] = await createAccount(provider.connection, admin, tokenMint, user.publicKey);
-      shareAcc[key] = await createAccount(provider.connection, admin, shareMintPDA, user.publicKey);
-      await mintTo(provider.connection, admin, tokenMint, tokenAcc[key], admin, 1000 * UNIT);
-    }
+  it("первый депозит Alice даёт доли один к одному", async () => {
+    await deposit(alice, 100 * UNIT);
 
-    await deposit(userA, 100 * UNIT);
-
-    const shares = await getAccount(provider.connection, shareAcc[userA.publicKey.toBase58()]);
+    const shares = await getAccount(provider.connection, shareAccount[alice.publicKey.toBase58()]);
     assert.equal(shares.amount, BigInt(100 * UNIT));
 
-    const card = await program.account.userCard.fetch(cardPda(userA.publicKey));
+    const card = await program.account.userCard.fetch(cardFor(alice.publicKey));
     assert.equal(card.deposited.toNumber(), 100 * UNIT);
     assert.equal(card.shares.toNumber(), 100 * UNIT);
   });
 
-  it("deposit: B вносит 50 токенов → получает 50 shares", async () => {
-    await deposit(userB, 50 * UNIT);
+  it("второй депозит Bob считает доли по курсу и обновляет итоги", async () => {
+    await deposit(bob, 50 * UNIT);
 
-    const shares = await getAccount(provider.connection, shareAcc[userB.publicKey.toBase58()]);
+    const shares = await getAccount(provider.connection, shareAccount[bob.publicKey.toBase58()]);
     assert.equal(shares.amount, BigInt(50 * UNIT));
 
-    const vault = await program.account.vaultState.fetch(vaultStatePDA);
-    assert.equal(vault.totalTokens.toNumber(), 150 * UNIT);
-    assert.equal(vault.totalShares.toNumber(), 150 * UNIT);
+    const state = await program.account.vaultState.fetch(vault);
+    assert.equal(state.totalTokens.toNumber(), 150 * UNIT);
+    assert.equal(state.totalShares.toNumber(), 150 * UNIT);
 
-    const vaultTokens = await getAccount(provider.connection, vaultTokenAccountPDA);
-    assert.equal(vaultTokens.amount, BigInt(150 * UNIT));
+    const onVault = await getAccount(provider.connection, vaultTokens);
+    assert.equal(onVault.amount, BigInt(150 * UNIT));
   });
 
-  it("deposit: без карточки — ошибка", async () => {
-    let failed = false;
-    try {
-      await deposit(userC, 10 * UNIT);
-    } catch {
-      failed = true;
-    }
-    assert.isTrue(failed, "депозит без карточки должен быть отклонён");
+  it("депозит без карточки падает", async () => {
+    await expectAnyError(() => deposit(guest, 10 * UNIT));
   });
 
-  it("deposit: сумма 0 — ошибка", async () => {
-    let failed = false;
-    try {
-      await deposit(userA, 0);
-    } catch {
-      failed = true;
-    }
-    assert.isTrue(failed, "нулевой депозит должен быть отклонён");
+  it("депозит на ноль падает с ZeroAmount", async () => {
+    await expectError(() => deposit(alice, 0), "ZeroAmount");
   });
 
-  it("withdraw: A возвращает 50 shares → получает 50 токенов", async () => {
-    const before = (await getAccount(provider.connection, tokenAcc[userA.publicKey.toBase58()])).amount;
+  it("частичный вывод Alice возвращает долю токенов", async () => {
+    const before = (await getAccount(provider.connection, tokenAccount[alice.publicKey.toBase58()])).amount;
 
-    await withdraw(userA, 50 * UNIT);
+    await withdraw(alice, 50 * UNIT);
 
-    const after = (await getAccount(provider.connection, tokenAcc[userA.publicKey.toBase58()])).amount;
+    const after = (await getAccount(provider.connection, tokenAccount[alice.publicKey.toBase58()])).amount;
     assert.equal(after - before, BigInt(50 * UNIT));
 
-    const shares = await getAccount(provider.connection, shareAcc[userA.publicKey.toBase58()]);
+    const shares = await getAccount(provider.connection, shareAccount[alice.publicKey.toBase58()]);
     assert.equal(shares.amount, BigInt(50 * UNIT));
 
-    const vault = await program.account.vaultState.fetch(vaultStatePDA);
-    assert.equal(vault.totalTokens.toNumber(), 100 * UNIT);
-    assert.equal(vault.totalShares.toNumber(), 100 * UNIT);
+    const state = await program.account.vaultState.fetch(vault);
+    assert.equal(state.totalTokens.toNumber(), 100 * UNIT);
+    assert.equal(state.totalShares.toNumber(), 100 * UNIT);
 
-    const card = await program.account.userCard.fetch(cardPda(userA.publicKey));
+    const card = await program.account.userCard.fetch(cardFor(alice.publicKey));
     assert.equal(card.deposited.toNumber(), 50 * UNIT);
     assert.equal(card.shares.toNumber(), 50 * UNIT);
   });
 
-  it("withdraw: B выводит всё → shares сожжены, токены возвращены", async () => {
-    await withdraw(userB, 50 * UNIT);
+  it("полный вывод Bob сжигает его доли и возвращает все токены", async () => {
+    await withdraw(bob, 50 * UNIT);
 
-    const tokens = await getAccount(provider.connection, tokenAcc[userB.publicKey.toBase58()]);
-    assert.equal(tokens.amount, BigInt(1000 * UNIT)); // отдал 50, получил 50
-    const shares = await getAccount(provider.connection, shareAcc[userB.publicKey.toBase58()]);
+    const tokens = await getAccount(provider.connection, tokenAccount[bob.publicKey.toBase58()]);
+    assert.equal(tokens.amount, BigInt(1000 * UNIT));
+
+    const shares = await getAccount(provider.connection, shareAccount[bob.publicKey.toBase58()]);
     assert.equal(shares.amount, BigInt(0));
 
-    const vault = await program.account.vaultState.fetch(vaultStatePDA);
-    assert.equal(vault.totalTokens.toNumber(), 50 * UNIT);
-    assert.equal(vault.totalShares.toNumber(), 50 * UNIT);
+    const state = await program.account.vaultState.fetch(vault);
+    assert.equal(state.totalTokens.toNumber(), 50 * UNIT);
+    assert.equal(state.totalShares.toNumber(), 50 * UNIT);
   });
 
-  it("withdraw: сумма 0 — ошибка", async () => {
-    await mustFail(() => withdraw(userA, 0), "нулевой вывод должен быть отклонён");
+  it("вывод на ноль падает с ZeroShares", async () => {
+    await expectError(() => withdraw(alice, 0), "ZeroShares");
   });
 
-  it("withdraw: больше своих shares — ошибка", async () => {
-    await mustFail(() => withdraw(userA, 51 * UNIT), "нельзя вывести больше своих shares");
+  it("вывод больше своих долей падает", async () => {
+    await expectAnyError(() => withdraw(alice, 51 * UNIT));
   });
 
-  it("withdraw: без карточки — ошибка", async () => {
-    await mustFail(() => withdraw(userC, 1 * UNIT), "вывод без карточки должен быть отклонён");
+  it("вывод без карточки падает", async () => {
+    await expectAnyError(() => withdraw(guest, 1 * UNIT));
   });
 });
