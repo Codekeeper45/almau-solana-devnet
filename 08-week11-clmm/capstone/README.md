@@ -1,4 +1,6 @@
-# Liquidity Vault: неделя 14
+# Liquidity Vault: веб-интерфейс
+
+Сайт: [vault.kazus.kz](https://vault.kazus.kz). Неделя 14 курса.
 
 Веб-интерфейс на React 19 и дизайн-системе Astryx (`@astryxdesign/core`) для существующей программы в Solana Devnet. Пользователь подключает Phantom или Solflare, видит баланс токена A, доли, курс одной доли, цену пула Raydium CLMM и ончейн-историю своей карточки `UserCard` (`getSignaturesForAddress`), вносит токены и выводит их. Данные `VaultState` обновляются автоматически через подписку `onAccountChange`. Кошелёк администратора также видит обмен, предпросмотр диапазона тиков, открытие позиции Raydium CLMM, сбор комиссий и закрытие. Каждая отправленная транзакция получает ссылку на Explorer. Ключи остаются в кошельке. Интерфейс не поддерживает mainnet.
 
@@ -35,8 +37,8 @@ mint A (TOKEN_A)
 
 ## Проверка
 
-Прогнал весь сценарий через интерфейс в Devnet: [депозит](https://explorer.solana.com/tx/WWNBsp29DRfMTM9vTMU5t8XKZsDXVVvQDrRoQnhocsHYq9omRv2nA48QjMyREMwmbVykwNwE5VtkvN3QtUEefm1?cluster=devnet), [swap](https://explorer.solana.com/tx/3zsxqwFChPkv5yZADdu6c48HAmZLFbZfTjNyBrMZ77GFA7okmXyxpCepPskF43zjfBKSfTjsFqgSD9YDQtzmMWdF?cluster=devnet), [открытие](https://explorer.solana.com/tx/2zR4D61B2pF5pxa4NjzVeXGieEj1q9tTAbt4qmJSXaDNtoXfwKz6sVthZCA34NsbKVhwUqVWCF9XUHsbD6YR2D5j?cluster=devnet), [сбор](https://explorer.solana.com/tx/2YpVm7dmWU2EHL8ofph6oJeeKqEaQaDTSse27X4EomYQEsSdLxC7w3ezZWNTFpFBkmC8jpVePbzByRzhDADA2bSV?cluster=devnet), [закрытие](https://explorer.solana.com/tx/4Mbat9JBqkb61oZkFcqiMcowwydoYCqtdn4K2YKcDoACzQw41HXfHrfeuFJNwfNvF38msJYXCjomdPKAsYqc28Nj?cluster=devnet) и [вывод](https://explorer.solana.com/tx/55Dk6uUCPt9vg7bZHcjEQjFEvoxfhbmgiE1UYVWeW6M8tXgKZeP86CgUdATAohS3gs1nHFpfUHYEHZTBGB64E3wp?cluster=devnet). Также проверил: без кошелька действия не выполняются, ноль внести нельзя, вывод заблокирован, пока открыта позиция, и снова работает после её закрытия. Для автоматического прогона есть `test_live.py` (Playwright), он подписывает транзакции тестовым ключом из `ANCHOR_WALLET`.
+Весь сценарий пройден через интерфейс в Devnet: [депозит](https://explorer.solana.com/tx/WWNBsp29DRfMTM9vTMU5t8XKZsDXVVvQDrRoQnhocsHYq9omRv2nA48QjMyREMwmbVykwNwE5VtkvN3QtUEefm1?cluster=devnet), [swap](https://explorer.solana.com/tx/3zsxqwFChPkv5yZADdu6c48HAmZLFbZfTjNyBrMZ77GFA7okmXyxpCepPskF43zjfBKSfTjsFqgSD9YDQtzmMWdF?cluster=devnet), [открытие](https://explorer.solana.com/tx/2zR4D61B2pF5pxa4NjzVeXGieEj1q9tTAbt4qmJSXaDNtoXfwKz6sVthZCA34NsbKVhwUqVWCF9XUHsbD6YR2D5j?cluster=devnet), [сбор](https://explorer.solana.com/tx/2YpVm7dmWU2EHL8ofph6oJeeKqEaQaDTSse27X4EomYQEsSdLxC7w3ezZWNTFpFBkmC8jpVePbzByRzhDADA2bSV?cluster=devnet), [закрытие](https://explorer.solana.com/tx/4Mbat9JBqkb61oZkFcqiMcowwydoYCqtdn4K2YKcDoACzQw41HXfHrfeuFJNwfNvF38msJYXCjomdPKAsYqc28Nj?cluster=devnet) и [вывод](https://explorer.solana.com/tx/55Dk6uUCPt9vg7bZHcjEQjFEvoxfhbmgiE1UYVWeW6M8tXgKZeP86CgUdATAohS3gs1nHFpfUHYEHZTBGB64E3wp?cluster=devnet). Также проверено: без кошелька действия не выполняются, ноль внести нельзя, вывод заблокирован, пока открыта позиция, и снова работает после её закрытия. Для автоматического прогона есть `test_live.py` (Playwright), он подписывает транзакции тестовым ключом из `ANCHOR_WALLET`.
 
-## Проект
+## Команда
 
-Учебная работа Эмира Яппарова (DS). Программа, веб-интерфейс, README и тесты выполнены индивидуально.
+Интерфейс входит в групповой проект Liquidity Vault. Участники: Эмир Яппаров, Тимур Долинин, Вячеслав Терехов, Владислав Ровнов, Руслан Казымов. Кто за какую часть отвечает, описано в [главном README](../../README.md#команда).
