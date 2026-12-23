@@ -21,6 +21,7 @@ with sync_playwright() as pw:
     page.locator('#connect').click()
     expect(page.locator('#admin')).to_be_visible(timeout=15000)
     def act(name):
+        if name in ('deposit','withdraw'): page.locator(f'[data-mode={name}]').click()
         b=page.locator(f'[data-action={name}]'); b.click(); expect(b).to_be_enabled(timeout=90000)
         status=page.locator('#status'); print(name,status.inner_text(),flush=True); expect(status).to_contain_text('подтвержден',ignore_case=True); print(status.locator('a').get_attribute('href'),flush=True)
     def convert_all():
@@ -32,9 +33,9 @@ with sync_playwright() as pw:
             page.locator('#direction').select_option('ba');page.locator('#swapAmount').fill(quote);act('swap')
     page.locator('#amount').fill('1');
     if 'открыта' in page.locator('#state').inner_text():
-        page.locator('[data-action=withdraw]').click();expect(page.locator('#status')).to_contain_text('Сначала администратор'); act('close')
+        page.locator('[data-mode=withdraw]').click();page.locator('[data-action=withdraw]').click();expect(page.locator('#status')).to_contain_text('Сначала администратор'); act('close')
     convert_all()
-    page.locator('#amount').fill('0');page.locator('[data-action=deposit]').click();expect(page.locator('#status')).to_contain_text('Сумма вне диапазона')
+    page.locator('[data-mode=deposit]').click();page.locator('#amount').fill('0');page.locator('[data-action=deposit]').click();expect(page.locator('#status')).to_contain_text('Сумма вне диапазона')
     page.locator('#amount').fill('1');act('deposit');
     page.locator('#direction').select_option('ab');page.locator('#swapAmount').fill('5');act('swap');
     page.locator('#liquidity').fill('50000000');act('open');act('fees');act('close');convert_all();

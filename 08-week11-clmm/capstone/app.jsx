@@ -1,5 +1,5 @@
 import './polyfill.mjs';
-import '@astryxdesign/theme-neutral/fonts.css';
+import '@fontsource-variable/onest';
 import '@astryxdesign/core/reset.css';
 import '@astryxdesign/core/astryx.css';
 import '@astryxdesign/theme-neutral/theme.css';
@@ -32,13 +32,13 @@ import {
   ArrowUpFromLine,
   Check,
   CircleHelp,
+  ArrowDown,
   Coins,
   Copy,
   ExternalLink,
   Layers,
   Moon,
   RefreshCw,
-  ShieldCheck,
   Sun,
   Wallet,
   X,
@@ -303,6 +303,24 @@ function TickRangeVisualizer({ tickCurrent, widthText, activePosition }) {
   );
 }
 
+function TokenRow({ tone, glyph, name, sub, value, valueSub }) {
+  return (
+    <li className="token-row">
+      <span className={`token-icon token-icon--${tone}`} aria-hidden="true">
+        {glyph}
+      </span>
+      <span className="token-main">
+        <span className="token-name">{name}</span>
+        <span className="token-sub">{sub}</span>
+      </span>
+      <span className="token-end">
+        <span className="token-name">{value}</span>
+        {valueSub ? <span className="token-sub">{valueSub}</span> : null}
+      </span>
+    </li>
+  );
+}
+
 function formatDisplayAmount(n) {
   const plain = formatAmount(n);
   const [intPart, decPart] = plain.split('.');
@@ -352,7 +370,6 @@ function GuideDialog({ dialogRef, sharePriceText, vaultAText, totalSharesText, o
           onChange={setGuideTab}
           size="sm"
           layout="fill"
-          hasDivider
         >
           <Tab value="overview" label="Суть и цикл" panelId="guide-panel-overview" />
           <Tab value="buttons" label="Все кнопки" panelId="guide-panel-buttons" />
@@ -408,7 +425,7 @@ function GuideDialog({ dialogRef, sharePriceText, vaultAText, totalSharesText, o
               <div className="guide-list">
                 <div className="guide-item">
                   <div className="guide-item-head">
-                    <Text type="label" size="sm">Подключить Phantom / Solflare</Text>
+                    <Text type="label" size="sm">Подключить кошелёк</Text>
                     <Badge variant="neutral" label="Кошелёк" />
                   </div>
                   <Text type="supporting" color="secondary">
@@ -442,7 +459,7 @@ function GuideDialog({ dialogRef, sharePriceText, vaultAText, totalSharesText, o
                     <Badge variant="teal" label="Администратор" />
                   </div>
                   <Text type="supporting" color="secondary">
-                    Меняет A → B или B → A из счетов Vault через фиксированный пул Raydium CLMM. Raydium SDK рассчитывает min_out с допуском 1% — при худшей цене транзакция откатывается. Зелёная кнопка «Весь остаток B» заполняет точный остаток B для возврата в A.
+                    Меняет A → B или B → A из счетов Vault через фиксированный пул Raydium CLMM. Raydium SDK рассчитывает min_out с допуском 1% — при худшей цене транзакция откатывается. Кнопка «Весь остаток B» заполняет точный остаток B для возврата в A.
                   </Text>
                 </div>
 
@@ -559,6 +576,8 @@ function App() {
   const walletRef = useRef(null);
   const busyRef = useRef(false);
   const guideDialogRef = useRef(null);
+  const amountRef = useRef(null);
+  const adminRef = useRef(null);
 
   const [themeMode, setThemeMode] = useState(getInitialThemeMode);
   const [snapshot, setSnapshot] = useState(null);
@@ -568,6 +587,7 @@ function App() {
 
   // User vault form state
   const [amountInput, setAmountInput] = useState('1');
+  const [userMode, setUserMode] = useState('deposit');
 
   // Admin Raydium strategy form state
   const [direction, setDirection] = useState('ab');
@@ -584,7 +604,7 @@ function App() {
   const [cardHistoryLoading, setCardHistoryLoading] = useState(false);
   const [statusState, setStatusState] = useState({
     tone: 'neutral',
-    text: 'Ожидание операции — нажмите любую кнопку слева («Внести», «Вывести» или в панели Raydium).',
+    text: 'Операций пока не было. Укажите сумму и нажмите «Внести» или «Вывести доли».',
     signature: null,
   });
   const [txHistory, setTxHistory] = useState([]);
@@ -849,6 +869,19 @@ function App() {
     return { dot: 'success', badge: 'green', text: 'Вклад и вывод открыты' };
   }, [vault, posActive]);
 
+  const isDeposit = userMode === 'deposit';
+  const receiveRaw = isDeposit ? amountPreview.depositShares : amountPreview.withdrawA;
+  const userMaxRaw = snapshot?.user
+    ? isDeposit
+      ? snapshot.userBalanceA
+      : snapshot.userShares
+    : null;
+
+  const startUserAction = (mode) => {
+    setUserMode(mode);
+    amountRef.current?.focus();
+  };
+
   const widthValidation = useMemo(() => {
     const w = Number(widthInput);
     if (!Number.isSafeInteger(w) || w < TICK_SPACING || w > 10000 || w % TICK_SPACING !== 0) {
@@ -939,7 +972,7 @@ function App() {
                   label={
                     snapshot?.user
                       ? shortAddress(snapshot.user, 4, 4)
-                      : 'Подключить Phantom / Solflare'
+                      : 'Подключить кошелёк'
                   }
                   tooltip={
                     snapshot?.user
@@ -960,22 +993,18 @@ function App() {
         }
       >
         <div className="vault-page">
-          {/* Protocol Header & Live On-Chain Telemetry Strip */}
-          <section className="protocol-band" aria-label="Сводка хранилища">
-            <div className="protocol-header">
-              <div className="protocol-heading-wrap">
-                <Heading level={1}>Хранилище ликвидности</Heading>
-                <Text type="supporting" color="secondary">
-                  Управление общим пулом токена A и концентрированной ликвидностью Raydium CLMM в тестовой сети Devnet.
-                </Text>
-              </div>
-              <div className="protocol-meta-row">
-                <span id="wallet" className="wallet-meta-chip">
+          <output id="balances" className="visually-hidden">{balancesSummaryText}</output>
+
+          <div className="workspace-grid">
+            {/* Wallet panel: balance, quick actions, token list */}
+            <section className="wallet-panel" aria-label="Сводка хранилища">
+              <div className="wallet-account">
+                <span className="wallet-avatar" aria-hidden="true">
+                  <Wallet size={16} />
+                </span>
+                <span id="wallet" className="wallet-account-name">
                   {snapshot?.user ? (
-                    <>
-                      <span>Кошелёк:</span>
-                      <span className="mono">{shortAddress(snapshot.user, 6, 6)}</span>
-                    </>
+                    <span className="mono">{shortAddress(snapshot.user, 6, 6)}</span>
                   ) : (
                     'Кошелёк не подключён'
                   )}
@@ -987,270 +1016,270 @@ function App() {
                   />
                 ) : null}
               </div>
-            </div>
 
-            <div className="telemetry-strip">
-              <div className="telemetry-cell">
-                <Tooltip
-                  placement="below"
-                  delay={150}
-                  content="Общее количество базового токена A на PDA-счёте хранилища (vault_token_account). Quote B — временный остаток второго токена пары."
-                >
-                  <span className="telemetry-label">
-                    <Coins size={14} aria-hidden="true" />
-                    Баланс Vault (Token A)
-                  </span>
-                </Tooltip>
-                <div className="telemetry-value">
+              <div className="balance-hero">
+                <h1 className="balance-label">Хранилище ликвидности</h1>
+                <div className="balance-value">
                   {snapshot ? formatDisplayAmount(snapshot.vaultBalanceA) : '—'}
-                  <span className="telemetry-unit">A</span>
+                  <span className="balance-unit">A</span>
                 </div>
-                <span className="telemetry-sub">
-                  Quote B: {snapshot ? formatDisplayAmount(snapshot.vaultBalanceB) : '—'} B
-                </span>
+                <p id="state" className={`state-pill state-pill--${strategyStatusMeta.dot}`}>
+                  <StatusDot variant={strategyStatusMeta.dot} label={strategyStatusMeta.text} />
+                  <span>{stateSummaryText}</span>
+                </p>
               </div>
 
-              <div className="telemetry-cell">
-                <Tooltip
-                  placement="below"
-                  delay={150}
-                  content="Сколько токенов A приходится на 1 share-токен (total_tokens / total_shares). Растёт, когда хранилище зарабатывает торговые комиссии в Raydium."
+              <div className="action-tiles">
+                <button type="button" className="action-tile" onClick={() => startUserAction('deposit')}>
+                  <ArrowDownToLine size={22} aria-hidden="true" />
+                  Внести
+                </button>
+                <button type="button" className="action-tile" onClick={() => startUserAction('withdraw')}>
+                  <ArrowUpFromLine size={22} aria-hidden="true" />
+                  Вывести
+                </button>
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    className="action-tile"
+                    onClick={() => adminRef.current?.scrollIntoView({ block: 'start' })}
+                  >
+                    <ArrowLeftRight size={22} aria-hidden="true" />
+                    Обмен
+                  </button>
+                ) : (
+                  <a
+                    className="action-tile"
+                    href={explorerAddressUrl(ADDRESSES.program)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <ExternalLink size={22} aria-hidden="true" />
+                    Explorer
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className="action-tile"
+                  onClick={() => guideDialogRef.current?.showModal()}
                 >
-                  <span className="telemetry-label">
-                    <Layers size={14} aria-hidden="true" />
-                    Курс 1 доли
-                  </span>
-                </Tooltip>
-                <div className="telemetry-value">
-                  {sharePriceRaw != null ? formatDisplayAmount(sharePriceRaw) : '—'}
-                  <span className="telemetry-unit">A</span>
-                </div>
-                <span className="telemetry-sub">
-                  Выпущено долей: {vault ? formatDisplayAmount(vault.shares) : '—'}
-                </span>
+                  <CircleHelp size={22} aria-hidden="true" />
+                  Справка
+                </button>
               </div>
 
-              <div className="telemetry-cell">
-                <Tooltip
-                  placement="below"
-                  delay={150}
-                  content="Живая цена и текущий тик в пуле концентрированной ликвидности Raydium CLMM (1.0001^тик). Комиссия пула 0,25% идёт провайдерам в активном диапазоне."
-                >
-                  <span className="telemetry-label">
-                    <ArrowLeftRight size={14} aria-hidden="true" />
-                    Пул Raydium CLMM
-                  </span>
-                </Tooltip>
-                <div className="telemetry-value">
-                  {snapshot?.poolInfo ? snapshot.poolInfo.price : '—'}
-                  <span className="telemetry-unit">B/A</span>
+              {snapshot?.user ? (
+                <div className="token-group">
+                  <h2 className="token-group-title">Ваш кошелёк</h2>
+                  <ul className="token-list">
+                    <TokenRow
+                      tone="a"
+                      glyph="A"
+                      name="Token A"
+                      sub="Доступно"
+                      value={formatDisplayAmount(snapshot.userBalanceA)}
+                    />
+                    <TokenRow
+                      tone="share"
+                      glyph={<Layers size={18} />}
+                      name="Доли"
+                      sub={
+                        snapshot.userCard
+                          ? `Внесено ${formatDisplayAmount(snapshot.userCard.deposited)} A`
+                          : 'UserCard создастся при вкладе'
+                      }
+                      value={formatDisplayAmount(snapshot.userShares)}
+                    />
+                  </ul>
                 </div>
-                <span className="telemetry-sub">
-                  {snapshot?.poolInfo
-                    ? `Тик ${snapshot.poolInfo.tickCurrent} · шаг ${TICK_SPACING} · ${(TRADE_FEE_RATE / 10000).toFixed(2)}%`
-                    : 'Чтение пула из RPC…'}
-                </span>
-              </div>
+              ) : null}
 
-              <div className="telemetry-cell">
-                <Tooltip
-                  placement="below"
-                  delay={150}
-                  content="Пока позиция в Raydium открыта или на счёте есть токен B, контракт блокирует ввод и вывод для честного учёта долей."
-                >
-                  <span className="telemetry-label">
-                    <ShieldCheck size={14} aria-hidden="true" />
-                    Режим стратегии
-                  </span>
-                </Tooltip>
-                <div>
-                  <Badge
-                    variant={strategyStatusMeta.badge}
-                    label={strategyStatusMeta.text}
-                    icon={
-                      <StatusDot
-                        variant={strategyStatusMeta.dot}
-                        label={strategyStatusMeta.text}
-                      />
+              <div className="token-group">
+                <h2 className="token-group-title">В хранилище</h2>
+                <ul className="token-list">
+                  <TokenRow
+                    tone="share"
+                    glyph={<Layers size={18} />}
+                    name="Доли"
+                    sub="Выпущено всего"
+                    value={vault ? formatDisplayAmount(vault.shares) : '—'}
+                    valueSub={sharePriceRaw != null ? `1 = ${formatDisplayAmount(sharePriceRaw)} A` : null}
+                  />
+                  <TokenRow
+                    tone="b"
+                    glyph="B"
+                    name="Token B"
+                    sub="Остаток"
+                    value={snapshot ? formatDisplayAmount(snapshot.vaultBalanceB) : '—'}
+                  />
+                  <TokenRow
+                    tone="pool"
+                    glyph={<ArrowLeftRight size={18} />}
+                    name="Пул Raydium"
+                    sub={
+                      snapshot?.poolInfo
+                        ? `Тик ${snapshot.poolInfo.tickCurrent}, ${(TRADE_FEE_RATE / 10000).toFixed(2)}%`
+                        : 'Чтение пула…'
+                    }
+                    value={snapshot?.poolInfo ? snapshot.poolInfo.price : '—'}
+                    valueSub="B за 1 A"
+                  />
+                </ul>
+              </div>
+            </section>
+
+            <div className="workspace-col workspace-main">
+              <section className="trade-card" aria-label="Вклад и вывод">
+                <div className="segmented" role="group" aria-label="Тип операции">
+                  <button
+                    type="button"
+                    data-mode="deposit"
+                    aria-pressed={isDeposit}
+                    disabled={busy}
+                    onClick={() => setUserMode('deposit')}
+                  >
+                    Внести
+                  </button>
+                  <button
+                    type="button"
+                    data-mode="withdraw"
+                    aria-pressed={!isDeposit}
+                    disabled={busy}
+                    onClick={() => setUserMode('withdraw')}
+                  >
+                    Вывести
+                  </button>
+                </div>
+
+                {strategyBlocksUsers ? (
+                  <Banner
+                    status="warning"
+                    title="Ввод и вывод временно заблокированы контрактом"
+                    description={
+                      posActive
+                        ? 'У хранилища есть активная позиция в Raydium CLMM. Сначала администратор должен закрыть позицию и обменять остаток B обратно в A.'
+                        : 'В хранилище остался баланс токена B. Сначала администратор должен обменять весь B обратно в A.'
                     }
                   />
-                </div>
-                <span className="telemetry-sub">
-                  {posActive
-                    ? `Позиция ${shortAddress(vault.position.toBase58(), 5, 4)}`
-                    : vault?.quote
-                      ? `Остаток quote: ${formatAmount(vault.quote)} B`
-                      : 'Доступен депозит и вывод'}
-                </span>
-              </div>
-            </div>
+                ) : null}
 
-            <div className="telemetry-ticker">
-              <output id="balances">{balancesSummaryText}</output>
-              <p id="state" className="state-readout">
-                <StatusDot
-                  variant={strategyStatusMeta.dot}
-                  label={strategyStatusMeta.text}
-                />
-                <span>{stateSummaryText}</span>
-              </p>
-            </div>
-          </section>
-
-          {/* Main Asymmetric Two-Column Workspace */}
-          <div className="workspace-grid">
-            {/* Primary Left Column: User Vault Actions + Admin Strategy Workbench */}
-            <div className="workspace-col">
-              {/* User Deposit / Withdraw Card */}
-              <Card padding={5} elevation="none">
-                <VStack gap={4}>
-                  <div className="card-header-stack">
-                    <div className="card-header-row">
-                      <Heading level={2}>Вклад и вывод</Heading>
-                      <Badge
-                        variant={strategyBlocksUsers ? 'orange' : 'green'}
-                        label={strategyBlocksUsers ? 'Пауза (стратегия активна)' : 'Открыто'}
+                <div className="trade-stack">
+                  <div className={`trade-box${amountPreview.error ? ' trade-box--error' : ''}`}>
+                    <div className="trade-box-head">
+                      <label htmlFor="amount">{isDeposit ? 'Вы вносите' : 'Вы сжигаете'}</label>
+                      {userMaxRaw != null ? (
+                        <span>Доступно {formatDisplayAmount(userMaxRaw)}</span>
+                      ) : null}
+                    </div>
+                    <div className="trade-box-main">
+                      <input
+                        id="amount"
+                        ref={amountRef}
+                        className="trade-input"
+                        value={amountInput}
+                        onChange={(e) => setAmountInput(e.target.value)}
+                        inputMode="decimal"
+                        autoComplete="off"
+                        placeholder="0"
+                        aria-invalid={amountPreview.error ? true : undefined}
+                        aria-describedby="amount-hint"
                       />
-                    </div>
-                    <Text type="supporting" color="secondary">
-                      Вносите токен A для выпуска share-токенов или сжигайте доли для возврата A пропорционально балансу хранилища.
-                    </Text>
-                  </div>
-
-                  {snapshot?.user ? (
-                    <div className="user-holdings-bar">
-                      <div className="holding-item">
-                        <span className="holding-label">Доступно Token A</span>
-                        <span className="holding-val">{formatDisplayAmount(snapshot.userBalanceA)} A</span>
-                      </div>
-                      <div className="holding-item">
-                        <span className="holding-label">Ваши доли (Shares)</span>
-                        <span className="holding-val">{formatDisplayAmount(snapshot.userShares)}</span>
-                      </div>
-                      <div className="holding-item">
-                        <span className="holding-label">Учтено в UserCard</span>
-                        <span className="holding-val">
-                          {snapshot.userCard
-                            ? `${formatDisplayAmount(snapshot.userCard.deposited)} A`
-                            : 'Создастся при вкладе'}
+                      <span className="token-chip">
+                        <span className={`token-icon token-icon--${isDeposit ? 'a' : 'share'}`} aria-hidden="true">
+                          {isDeposit ? 'A' : <Layers size={14} />}
                         </span>
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {strategyBlocksUsers ? (
-                    <Banner
-                      status="warning"
-                      title="Ввод и вывод временно заблокированы контрактом"
-                      description={
-                        posActive
-                          ? 'У хранилища есть активная позиция в Raydium CLMM. Сначала администратор должен закрыть позицию и обменять остаток B обратно в A.'
-                          : 'В хранилище остался баланс токена B. Сначала администратор должен обменять весь B обратно в A.'
-                      }
-                    />
-                  ) : null}
-
-                  <VStack gap={2}>
-                    <TextInput
-                      id="amount"
-                      label="Количество (токен A для вклада / доли для вывода)"
-                      labelTooltip="Для кнопки «Внести» введите сумму базового токена A. Для кнопки «Вывести доли» введите количество share-токенов, которые хотите сжечь."
-                      description="Положительное число, до 6 знаков после точки"
-                      value={amountInput}
-                      onChange={(val) => setAmountInput(val)}
-                      inputMode="decimal"
-                      autoComplete="off"
-                      placeholder="1.000000"
-                      width="100%"
-                      status={
-                        amountPreview.error
-                          ? { type: 'error', message: amountPreview.error }
-                          : undefined
-                      }
-                    />
-
-                    <div className="preset-row" role="group" aria-label="Быстрый выбор суммы">
-                      {['0.5', '1', '5', '10'].map((val) => (
-                        <button
-                          key={val}
-                          type="button"
-                          className="preset-chip"
-                          disabled={busy}
-                          onClick={() => setAmountInput(val)}
-                        >
-                          {val}
-                        </button>
-                      ))}
-                      {snapshot?.user && snapshot.userBalanceA > 0n ? (
-                        <button
-                          type="button"
-                          className="preset-chip preset-chip--accent"
-                          disabled={busy}
-                          onClick={() => setAmountInput(formatAmount(snapshot.userBalanceA))}
-                        >
-                          Макс A
-                        </button>
-                      ) : null}
-                      {snapshot?.user && snapshot.userShares > 0n ? (
-                        <button
-                          type="button"
-                          className="preset-chip preset-chip--accent"
-                          disabled={busy}
-                          onClick={() => setAmountInput(formatAmount(snapshot.userShares))}
-                        >
-                          Макс доли
-                        </button>
-                      ) : null}
-                    </div>
-                  </VStack>
-
-                  <div className="preview-box" aria-label="Расчёт по текущему курсу ончейн">
-                    <div className="preview-item">
-                      <span className="preview-label">Вклад ({amountInput.trim() || '0'} A) → вы получите</span>
-                      <span className="preview-val">
-                        {amountPreview.valid && amountPreview.depositShares != null
-                          ? `≈ ${formatDisplayAmount(amountPreview.depositShares)} shares`
-                          : '—'}
-                      </span>
-                    </div>
-                    <div className="preview-item">
-                      <span className="preview-label">Вывод ({amountInput.trim() || '0'} shares) → вы получите</span>
-                      <span className="preview-val">
-                        {amountPreview.valid && amountPreview.withdrawA != null
-                          ? `≈ ${formatDisplayAmount(amountPreview.withdrawA)} A`
-                          : '—'}
+                        {isDeposit ? 'Token A' : 'Доли'}
                       </span>
                     </div>
                   </div>
 
-                  <div className="action-row--split">
-                    <Button
-                      data-action="deposit"
-                      variant="primary"
-                      size="md"
-                      width="100%"
-                      label="Внести"
-                      tooltip="Переводит токен A с вашего кошелька в PDA хранилища и выпускает вам share-токены (доли) по текущему курсу."
-                      isDisabled={busy}
-                      isLoading={activeAction === 'deposit'}
-                      icon={<ArrowDownToLine size={16} />}
-                      onClick={() => handleProtocolAction('deposit')}
-                    />
-                    <Button
-                      data-action="withdraw"
-                      variant="secondary"
-                      size="md"
-                      width="100%"
-                      label="Вывести доли"
-                      tooltip="Сжигает ваши share-токены (подписываете вы) и возвращает пропорциональную сумму токена A из PDA хранилища через CPI."
-                      isDisabled={busy}
-                      isLoading={activeAction === 'withdraw'}
-                      icon={<ArrowUpFromLine size={16} />}
-                      onClick={() => handleProtocolAction('withdraw')}
-                    />
+                  <button
+                    type="button"
+                    className="trade-flip"
+                    aria-label={isDeposit ? 'Переключить на вывод' : 'Переключить на вклад'}
+                    disabled={busy}
+                    onClick={() => setUserMode(isDeposit ? 'withdraw' : 'deposit')}
+                  >
+                    <ArrowDown size={18} aria-hidden="true" />
+                  </button>
+
+                  <div className="trade-box">
+                    <div className="trade-box-head">
+                      <span>Вы получите</span>
+                      <span>По текущему курсу</span>
+                    </div>
+                    <div className="trade-box-main">
+                      <output className="trade-output" htmlFor="amount">
+                        {amountPreview.valid && receiveRaw != null
+                          ? formatDisplayAmount(receiveRaw)
+                          : '—'}
+                      </output>
+                      <span className="token-chip">
+                        <span className={`token-icon token-icon--${isDeposit ? 'share' : 'a'}`} aria-hidden="true">
+                          {isDeposit ? <Layers size={14} /> : 'A'}
+                        </span>
+                        {isDeposit ? 'Доли' : 'Token A'}
+                      </span>
+                    </div>
                   </div>
-                </VStack>
-              </Card>
+                </div>
+
+                <p id="amount-hint" className={`trade-hint${amountPreview.error ? ' trade-hint--error' : ''}`}>
+                  {amountPreview.error || 'Положительное число, до 6 знаков после точки'}
+                </p>
+
+                <div className="preset-row preset-row--fill" role="group" aria-label="Быстрый выбор суммы">
+                  {['0.5', '1', '5', '10'].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className="preset-chip"
+                      disabled={busy}
+                      onClick={() => setAmountInput(val)}
+                    >
+                      {val}
+                    </button>
+                  ))}
+                  {userMaxRaw != null && userMaxRaw > 0n ? (
+                    <button
+                      type="button"
+                      className="preset-chip preset-chip--accent"
+                      disabled={busy}
+                      onClick={() => setAmountInput(formatAmount(userMaxRaw))}
+                    >
+                      Макс.
+                    </button>
+                  ) : null}
+                </div>
+
+                {isDeposit ? (
+                  <Button
+                    key="deposit"
+                    data-action="deposit"
+                    variant="primary"
+                    size="lg"
+                    width="100%"
+                    label="Внести"
+                    tooltip="Переводит токен A с вашего кошелька в PDA хранилища и выпускает вам share-токены (доли) по текущему курсу."
+                    isDisabled={busy}
+                    isLoading={activeAction === 'deposit'}
+                    onClick={() => handleProtocolAction('deposit')}
+                  />
+                ) : (
+                  <Button
+                    key="withdraw"
+                    data-action="withdraw"
+                    variant="primary"
+                    size="lg"
+                    width="100%"
+                    label="Вывести доли"
+                    tooltip="Сжигает ваши share-токены (подписываете вы) и возвращает пропорциональную сумму токена A из PDA хранилища через CPI."
+                    isDisabled={busy}
+                    isLoading={activeAction === 'withdraw'}
+                    onClick={() => handleProtocolAction('withdraw')}
+                  />
+                )}
+              </section>
 
               {/* Non-admin informational banner */}
               {!isAdmin ? (
@@ -1266,7 +1295,7 @@ function App() {
               ) : null}
 
               {/* Admin Raydium Strategy Panel (#admin kept hidden when !isAdmin for test_live.py + security clarity) */}
-              <section id="admin" hidden={!isAdmin} aria-label="Панель администратора Raydium">
+              <section id="admin" ref={adminRef} hidden={!isAdmin} aria-label="Панель администратора Raydium">
                 <Card padding={5} elevation="none">
                   <VStack gap={4}>
                     <div className="card-header-stack">
@@ -1530,12 +1559,12 @@ function App() {
             </div>
 
             {/* Secondary Right Rail: Live Transaction Status + On-Chain Accounts & Architecture */}
-            <aside className="workspace-col" aria-label="Транзакции и ончейн-аккаунты">
+            <aside className="workspace-col workspace-rail" aria-label="Транзакции и ончейн-аккаунты">
               {/* Transaction Status & Session Log */}
               <Card padding={5} elevation="none">
                 <VStack gap={3}>
                   <div className="card-header-row">
-                    <Heading level={2}>Транзакция</Heading>
+                    <Heading level={2}>Активность</Heading>
                     {txHistory.length > 0 ? (
                       <Badge variant="neutral" label={`Сессия: ${txHistory.length}`} />
                     ) : null}
@@ -1592,7 +1621,6 @@ function App() {
                     onChange={setTxTab}
                     size="sm"
                     layout="fill"
-                    hasDivider
                   >
                     <Tab
                       value="session"
@@ -1753,7 +1781,6 @@ function App() {
                     onChange={setArchitectureTab}
                     size="sm"
                     layout="fill"
-                    hasDivider
                   >
                     <Tab value="accounts" label="Аккаунты Devnet" panelId="panel-accounts" />
                     <Tab value="pda" label="Схема PDA" panelId="panel-pda" />
